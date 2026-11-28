@@ -35,10 +35,21 @@ from infinitydb.core.consolidation import stability_days as consolidation_stabil
 from infinitydb.core.layout import build_context, order_by_zone
 from infinitydb.storage.engine import open_engine_store
 
+# An unconfirmed inference decays faster than an assertion or a verified fact.
+_INFERRED_STABILITY_FACTOR = 0.4
+
 
 def normalise_vector(vector: list[float]) -> list[float]:
     norm = math.sqrt(sum(value * value for value in vector)) or 1.0
     return [value / norm for value in vector]
+
+
+def _row_field(row: Any, name: str, default: Any = None) -> Any:
+    """Read a column that a row from an older schema may not carry."""
+    try:
+        return row[name]
+    except (IndexError, KeyError, TypeError):
+        return default
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -383,7 +394,16 @@ class InfinityDB:
             );
             CREATE INDEX IF NOT EXISTS idx_l0_user_ts ON l0_logs(user_id, ts);
 
-            -- L1: Atomic facts extracted deterministically
+            -- L1: Atomic facts extracted deterministically.
+            --
+            -- Two clocks, deliberately separate:
+            --   ts          event time - when the thing was true
+            --   valid_from  the same instant, as the start of the validity interval
+            --   valid_to    when a newer fact replaced it (NULL = still current)
+            --   recorded_at transaction time - when this store learned it
+            -- A late import and a live write of the same event therefore differ
+            -- in recorded_at, which is what makes "what did we believe on date X"
+            -- answerable without rewriting history.
             CREATE TABLE IF NOT EXISTS l1_atoms (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -392,7 +412,11 @@ class InfinityDB:
                 source_id TEXT NOT NULL,
                 importance REAL NOT NULL,
                 access_count INTEGER DEFAULT 0,
-                ts REAL NOT NULL
+                ts REAL NOT NULL,
+                valid_from REAL NOT NULL DEFAULT 0,
+                valid_to REAL,
+                recorded_at REAL NOT NULL DEFAULT 0,
+                epistemic TEXT NOT NULL DEFAULT 'asserted'
             );
             CREATE INDEX IF NOT EXISTS idx_l1_user_cat ON l1_atoms(user_id, category);
             CREATE INDEX IF NOT EXISTS idx_l1_fact ON l1_atoms(fact);
@@ -600,6 +624,35 @@ class InfinityDB:
             );
             CREATE INDEX IF NOT EXISTS idx_l1_consolidation_evidence_log
                 ON l1_consolidation_evidence(source_log_id);
+
+            -- Procedural memory: an atom that stores how to do something, kept
+            -- beside its L1 row so it carries the same L6 proof. ``steps_json``
+            -- is an ordered JSON array of strings, not prose, so a cheap model
+            -- can replay it instead of re-deriving it.
+            CREATE TABLE IF NOT EXISTS l1_procedures (
+                atom_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                trigger_pattern TEXT NOT NULL,
+                steps_json TEXT NOT NULL,
+                success_count INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_procedures_user
+                ON l1_procedures(user_id, success_count);
+
+            -- Outcome log behind reinforce(): append-only, so an atom's
+            -- epistemic state is always recoverable from what happened to it.
+            CREATE TABLE IF NOT EXISTS l1_outcomes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                atom_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                success INTEGER NOT NULL,
+                epistemic_after TEXT NOT NULL,
+                ts REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_outcomes_user
+                ON l1_outcomes(user_id, ts);
             """
         )
         # Migrate existing L4 policy tables without changing legacy global policies.
@@ -642,6 +695,61 @@ class InfinityDB:
                 "INSERT INTO infinitydb_schema_meta(key, value) VALUES (?, ?)",
                 ("l1_atoms_fts_version", "1"),
             )
+        self.conn.commit()
+
+        # Bi-temporal columns, transaction time, the epistemic field and the
+        # wider relation CHECK are added in place, so an existing database picks
+        # them up on open instead of needing a rebuild.
+        self._migrate_sprint3_schema()
+
+    def _migrate_sprint3_schema(self) -> None:
+        """Idempotent in-place migration to the Sprint 3 schema."""
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(l1_atoms)")}
+        for name, ddl in (
+            ("valid_from", "REAL NOT NULL DEFAULT 0"),
+            ("valid_to", "REAL"),
+            ("recorded_at", "REAL NOT NULL DEFAULT 0"),
+            ("epistemic", "TEXT NOT NULL DEFAULT 'asserted'"),
+        ):
+            if name not in columns:
+                self.conn.execute(f"ALTER TABLE l1_atoms ADD COLUMN {name} {ddl}")
+
+        # A row written before there were two clocks can only be attributed the
+        # one time it carries. Guessing anything else would be inventing history.
+        self.conn.execute("UPDATE l1_atoms SET valid_from = ts WHERE valid_from = 0")
+        self.conn.execute("UPDATE l1_atoms SET recorded_at = ts WHERE recorded_at = 0")
+
+        relation_sql = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='l1_atom_relations'"
+        ).fetchone()
+        if relation_sql is None or "caused_by" in (relation_sql["sql"] or ""):
+            return
+        # SQLite cannot widen a CHECK constraint, so the table is rebuilt. Rows
+        # are copied verbatim; this is a schema change, not a rewrite of history.
+        self.conn.executescript(
+            """
+            DROP INDEX IF EXISTS idx_l1_relations_user_time;
+            ALTER TABLE l1_atom_relations RENAME TO l1_atom_relations_legacy;
+            CREATE TABLE l1_atom_relations (
+                old_atom_id TEXT NOT NULL,
+                new_atom_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                relation TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (old_atom_id, new_atom_id),
+                CHECK (old_atom_id <> new_atom_id),
+                CHECK (relation IN ('supersedes', 'caused_by', 'part_of', 'requires_skill'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_relations_user_time
+                ON l1_atom_relations(user_id, created_at);
+            INSERT OR IGNORE INTO l1_atom_relations
+                (old_atom_id, new_atom_id, user_id, relation, created_at)
+            SELECT old_atom_id, new_atom_id, user_id, relation, created_at
+            FROM l1_atom_relations_legacy;
+            DROP TABLE l1_atom_relations_legacy;
+            """
+        )
+
         self.conn.commit()
 
     @staticmethod
@@ -828,6 +936,7 @@ class InfinityDB:
         auto_supersede: bool = True,
         extractor: Any = None,
         normalise_dates: bool = False,
+        recorded_at: float | None = None,
     ) -> str:
         """Atomically ingest one conversation across all memory layers.
 
@@ -848,6 +957,12 @@ class InfinityDB:
         default: measured on LoCoMo it cost 0.0024 evidence recall (0.7771 vs
         0.7795) because the rewritten tokens change BM25 statistics, while fixing
         reader answers about dates. That trade is the caller's to make.
+
+        ``recorded_at`` is transaction time: when this store learned the fact.
+        It defaults to wall-clock now, which is correct for a live write, and
+        should be set explicitly when importing history so
+        ``recall(as_of=..., recorded_before=...)`` can separate "when it was
+        true" from "when we found out".
         """
         with self.conn:
             return self._add(
@@ -859,6 +974,7 @@ class InfinityDB:
                 auto_supersede=auto_supersede,
                 extractor=extractor,
                 normalise_dates=normalise_dates,
+                recorded_at=recorded_at,
             )
 
     def _add(
@@ -871,6 +987,7 @@ class InfinityDB:
         auto_supersede: bool = True,
         extractor: Any = None,
         normalise_dates: bool = False,
+        recorded_at: float | None = None,
     ) -> str:
         """Ingest raw conversation or tool log into L0-L6 Brain pipeline.
 
@@ -908,6 +1025,16 @@ class InfinityDB:
             if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
                 raise ValueError("ts must be a finite Unix timestamp")
             now = float(ts)
+        if recorded_at is None:
+            recorded = time.time()
+        else:
+            if (
+                isinstance(recorded_at, bool)
+                or not isinstance(recorded_at, (int, float))
+                or not math.isfinite(float(recorded_at))
+            ):
+                raise ValueError("recorded_at must be a finite Unix timestamp or None")
+            recorded = float(recorded_at)
         self._seq += 1
         log_id = f"L0_{self._sha256(conversation + str(now) + str(self._seq))[:16]}"
 
@@ -1026,10 +1153,21 @@ class InfinityDB:
             self.conn.execute(
                 """
                 INSERT OR REPLACE INTO l1_atoms
-                (id, user_id, fact, category, source_id, importance, access_count, ts)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                (id, user_id, fact, category, source_id, importance, access_count, ts,
+                 valid_from, valid_to, recorded_at, epistemic)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, 'asserted')
                 """,
-                (atom_id, user_id, fact, cat, log_id, weight * float(importance), now),
+                (
+                    atom_id,
+                    user_id,
+                    fact,
+                    cat,
+                    log_id,
+                    weight * float(importance),
+                    now,
+                    now,
+                    recorded,
+                ),
             )
 
             # L6: Cryptographic Proof Record
@@ -1300,16 +1438,29 @@ class InfinityDB:
         return found
 
     def _record_supersession(
-        self, user_id: str, old_atom_id: str, new_atom_id: str, ts: float
+        self,
+        user_id: str,
+        old_atom_id: str,
+        new_atom_id: str,
+        ts: float,
+        relation: str = "supersedes",
     ) -> None:
         if old_atom_id == new_atom_id:
             return
         self.conn.execute(
             "INSERT OR IGNORE INTO l1_atom_relations "
             "(old_atom_id, new_atom_id, user_id, relation, created_at) "
-            "VALUES (?, ?, ?, 'supersedes', ?)",
-            (old_atom_id, new_atom_id, user_id, ts),
+            "VALUES (?, ?, ?, ?, ?)",
+            (old_atom_id, new_atom_id, user_id, relation, ts),
         )
+        if relation == "supersedes":
+            # Close the interval at the moment the replacement became true. Only
+            # the first supersession closes it: a fact that was replaced twice
+            # still stopped being true the first time.
+            self.conn.execute(
+                "UPDATE l1_atoms SET valid_to = ? WHERE id = ? AND valid_to IS NULL",
+                (ts, old_atom_id),
+            )
 
     def _supersede_conflicting_edge(
         self,
@@ -1498,11 +1649,7 @@ class InfinityDB:
                 old, new, when = r["id"], atom_id, ts
             else:
                 old, new, when = atom_id, r["id"], r["ts"]
-            self.conn.execute(
-                "INSERT OR IGNORE INTO l1_atom_relations (old_atom_id, new_atom_id, user_id, relation, created_at) "
-                "VALUES (?, ?, ?, 'supersedes', ?)",
-                (old, new, user_id, when),
-            )
+            self._record_supersession(user_id, old, new, when)
 
     def supersede_fact(
         self, old_atom_id: str, new_atom_id: str, user_id: str
@@ -1526,10 +1673,12 @@ class InfinityDB:
         self, old_atom_id: str, new_atom_id: str, user_id: str
     ) -> str:
         old = self.conn.execute(
-            "SELECT user_id FROM l1_atoms WHERE id = ?", (old_atom_id,)
+            "SELECT user_id, valid_from, valid_to FROM l1_atoms WHERE id = ?",
+            (old_atom_id,),
         ).fetchone()
         new = self.conn.execute(
-            "SELECT user_id FROM l1_atoms WHERE id = ?", (new_atom_id,)
+            "SELECT user_id, valid_from, valid_to FROM l1_atoms WHERE id = ?",
+            (new_atom_id,),
         ).fetchone()
         if old is None or new is None:
             raise ValueError("both facts must exist")
@@ -1538,22 +1687,43 @@ class InfinityDB:
         cycle = self.conn.execute(
             """
             WITH RECURSIVE descendants(atom_id) AS (
-                SELECT new_atom_id FROM l1_atom_relations WHERE old_atom_id = ?
+                SELECT new_atom_id FROM l1_atom_relations
+                WHERE old_atom_id = ? AND relation = 'supersedes'
                 UNION
                 SELECT r.new_atom_id FROM l1_atom_relations r
                 JOIN descendants d ON r.old_atom_id = d.atom_id
+                WHERE r.relation = 'supersedes'
             )
             SELECT 1 FROM descendants WHERE atom_id = ? LIMIT 1
             """, (new_atom_id, old_atom_id)
         ).fetchone()
         if cycle:
             raise ValueError("supersession would create a cycle")
+        # Interval guards, promoted from the alpha-v2 prototype: a supersession
+        # closes an open interval once, and it cannot be backdated before either
+        # fact was true, because that would rewrite history to say a fact was
+        # already replaced at a time the replacement did not yet exist.
+        if old["valid_to"] is not None:
+            raise ValueError("the fact is already superseded")
+        if self.conn.execute(
+            "SELECT 1 FROM l1_atom_relations WHERE old_atom_id = ? AND new_atom_id = ?",
+            (old_atom_id, new_atom_id),
+        ).fetchone():
+            raise ValueError("the fact is already superseded by that replacement")
         created_at = time.time()
+        if created_at < float(old["valid_from"] or 0.0):
+            raise ValueError("supersession cannot precede the superseded fact's validity")
+        if created_at < float(new["valid_from"] or 0.0):
+            raise ValueError("supersession cannot precede the replacement's validity")
         self.conn.execute(
             """INSERT INTO l1_atom_relations
                (old_atom_id, new_atom_id, user_id, relation, created_at)
                VALUES (?, ?, ?, 'supersedes', ?)""",
             (old_atom_id, new_atom_id, user_id, created_at),
+        )
+        self.conn.execute(
+            "UPDATE l1_atoms SET valid_to = ? WHERE id = ? AND valid_to IS NULL",
+            (created_at, old_atom_id),
         )
         return self._sha256(
             f"{user_id}:{old_atom_id}:{new_atom_id}:{created_at}"
@@ -1575,6 +1745,7 @@ class InfinityDB:
         dense: Any = None,
         assembly_depth: int | None = None,
         max_chunk_turns: int = _MAX_CHUNK_TURNS,
+        recorded_before: float | None = None,
     ) -> list[dict[str, Any]]:
         """Recall dialogue turns by scoring each turn inside its neighbour window.
 
@@ -1591,6 +1762,12 @@ class InfinityDB:
             user_id, session_id, as_of, q_terms, match_query,
             self._store.candidate_limit,
         )
+        if recorded_before is not None:
+            rows = [
+                row
+                for row in rows
+                if float(_row_field(row, "recorded_at", 0.0) or 0.0) <= recorded_before
+            ]
         if not rows and dense is None:
             # With dense fusion a query that shares no term with the store is
             # still answerable, so the early exit only applies to lexical-only
@@ -1855,6 +2032,7 @@ class InfinityDB:
         entity_stems: list[set[str]] | None = None,
         learned: dict[str, float] | None = None,
         learned_atoms: dict[str, float] | None = None,
+        recorded_before: float | None = None,
     ) -> list[dict[str, Any]]:
         """Atom-level BM25 recall, used for prose input and legacy stores.
 
@@ -1888,6 +2066,14 @@ class InfinityDB:
                 )
                 if in_scope(row["fact"])
             ]
+            if recorded_before is not None:
+                # Transaction time, applied to the narrowed candidates: a fact the
+                # store had not learned yet cannot be remembered.
+                rows = [
+                    row
+                    for row in rows
+                    if float(_row_field(row, "recorded_at", 0.0) or 0.0) <= recorded_before
+                ]
 
             # Category routing: add the user's current facts of any category the question points at.
             hinted = sorted(c for c, words in self._CATEGORY_HINTS.items() if words & set(q_terms))
@@ -1969,6 +2155,11 @@ class InfinityDB:
                     row["access_count"],
                     semantic=row["id"] in semantic_ids,
                 )
+                epistemic = str(_row_field(row, "epistemic", "asserted") or "asserted")
+                if epistemic == "inferred":
+                    # An inference nothing has confirmed decays faster than an
+                    # assertion; a verified memory decays at the normal rate.
+                    stability_days *= _INFERRED_STABILITY_FACTOR
                 retention_decay = 0.5 + 0.5 * math.exp(-delta_days / max(stability_days, 1.0))
                 total_score = (term_score + row["importance"] * 0.6) * retention_decay
 
@@ -1978,6 +2169,7 @@ class InfinityDB:
                         "fact": fact,
                         "category": row["category"],
                         "semantic": row["id"] in semantic_ids,
+                        "epistemic": epistemic,
                         "source_id": row["source_id"],
                         "score": round(total_score, 4),
                         "retention": round(retention_decay, 3),
@@ -2151,6 +2343,8 @@ class InfinityDB:
         rerank_calibration: tuple[float, float] = (-1.5, 2.0),
         budget_policy: bool = False,
         layout: str = "ranked",
+        recorded_before: float | None = None,
+        expand_relations: bool = False,
     ) -> dict[str, Any]:
         """Hybrid memory recall combining BM25 keyword matching, causal links,
 
@@ -2293,6 +2487,14 @@ class InfinityDB:
             )
         if layout not in ("ranked", "zones"):
             raise ValueError("layout must be 'ranked' or 'zones'")
+        if recorded_before is not None and (
+            isinstance(recorded_before, bool)
+            or not isinstance(recorded_before, (int, float))
+            or not math.isfinite(float(recorded_before))
+        ):
+            raise ValueError("recorded_before must be a finite Unix timestamp or None")
+        if not isinstance(expand_relations, bool):
+            raise TypeError("expand_relations must be a boolean")
         if dense is not None:
             if not (isinstance(dense, (tuple, list)) and len(dense) == 3):
                 raise TypeError("dense must be a (embedder, model, weight) tuple or None")
@@ -2373,11 +2575,12 @@ class InfinityDB:
                 dense=tuple(dense) if dense is not None else None,
                 assembly_depth=assembly_depth,
                 max_chunk_turns=max_chunk_turns,
+                recorded_before=recorded_before,
             )
         if not top_k:
             top_k = self._recall_atoms(
                 query, q_terms, n, user_id, as_of, now, session_id, entity_stems,
-                learned, learned_atoms,
+                learned, learned_atoms, recorded_before=recorded_before,
             )
         elif len(top_k) < n:
             # Merged turn chunks can leave slots unused. Fill them with prose,
@@ -2386,13 +2589,18 @@ class InfinityDB:
             seen = "\n".join(item["fact"] for item in top_k).lower()
             for item in self._recall_atoms(
                 query, q_terms, n, user_id, as_of, now, session_id, entity_stems,
-                learned, learned_atoms,
+                learned, learned_atoms, recorded_before=recorded_before,
             ):
                 if item["fact"].lower() in seen:
                     continue
                 top_k.append(item)
                 if len(top_k) == n:
                     break
+
+        # Optional one-hop expansion along typed edges. Additive and bounded, so
+        # a caller that never asks for it sees exactly the previous ranking.
+        if expand_relations and top_k:
+            top_k = self._expand_relation_neighbours(top_k, user_id)
 
         # Calibrated [0, 1] confidence, and the optional abstention gate. This
         # runs before the token budget hands out slots because the gate asks
@@ -2588,6 +2796,384 @@ class InfinityDB:
         }
 
     # ------------------------------------------------------------------
+    # Tier 2: typed edges, intervals and transaction time
+    # ------------------------------------------------------------------
+    def link_facts(
+        self,
+        source_atom_id: str,
+        target_atom_id: str,
+        relation: str = "caused_by",
+        user_id: str = "default",
+        at: float | None = None,
+    ) -> str:
+        """Record a typed, non-temporal edge between two facts.
+
+        ``supersedes`` says one fact replaced another; these say *how* two facts
+        relate when neither replaced the other: ``caused_by`` (this happened
+        because of that), ``part_of`` (this is a component of that) and
+        ``requires_skill`` (this task needs that procedure). The edge is stored
+        beside the atoms and never modifies them, so both L6 proofs keep
+        verifying.
+        """
+        valid = ("caused_by", "part_of", "requires_skill")
+        if relation not in valid:
+            raise ValueError(f"relation must be one of {valid}; use supersede_fact() for 'supersedes'")
+        for name, value in (("source_atom_id", source_atom_id), ("target_atom_id", target_atom_id)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if source_atom_id == target_atom_id:
+            raise ValueError("an atom cannot relate to itself")
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        rows = self.conn.execute(
+            "SELECT id, user_id FROM l1_atoms WHERE id IN (?, ?)",
+            (source_atom_id, target_atom_id),
+        ).fetchall()
+        owners = {row["id"]: row["user_id"] for row in rows}
+        if len(owners) != 2:
+            raise ValueError("both facts must exist")
+        if any(owner != user_id for owner in owners.values()):
+            raise ValueError("both facts must belong to the supplied user_id")
+        created_at = time.time() if at is None else float(at)
+        self.conn.execute(
+            """INSERT OR IGNORE INTO l1_atom_relations
+               (old_atom_id, new_atom_id, user_id, relation, created_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (source_atom_id, target_atom_id, user_id, relation, created_at),
+        )
+        self.conn.commit()
+        return self._sha256(
+            f"{user_id}:{source_atom_id}:{relation}:{target_atom_id}:{created_at}"
+        )[:24]
+
+    def edges_of(
+        self,
+        atom_id: str,
+        user_id: str | None = None,
+        relation: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Every typed or temporal edge touching one atom, in either direction."""
+        if not isinstance(atom_id, str) or not atom_id.strip():
+            raise ValueError("atom_id must be a non-empty string")
+        if relation is not None and relation not in (
+            "supersedes", "caused_by", "part_of", "requires_skill"
+        ):
+            raise ValueError("unknown relation")
+        sql = (
+            "SELECT old_atom_id, new_atom_id, relation, created_at "
+            "FROM l1_atom_relations WHERE (old_atom_id = ? OR new_atom_id = ?)"
+        )
+        params: list[Any] = [atom_id, atom_id]
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
+        if relation is not None:
+            sql += " AND relation = ?"
+            params.append(relation)
+        sql += f" ORDER BY created_at ASC LIMIT {int(limit)}"
+        edges = []
+        for row in self.conn.execute(sql, params).fetchall():
+            outgoing = row["old_atom_id"] == atom_id
+            edges.append(
+                {
+                    "relation": row["relation"],
+                    "direction": "out" if outgoing else "in",
+                    "atom_id": atom_id,
+                    "other_id": row["new_atom_id"] if outgoing else row["old_atom_id"],
+                    "created_at": row["created_at"],
+                }
+            )
+        return edges
+
+    def atom_interval(self, atom_id: str) -> dict[str, Any] | None:
+        """Both clocks and the validity interval for one atom."""
+        if not isinstance(atom_id, str) or not atom_id.strip():
+            raise ValueError("atom_id must be a non-empty string")
+        row = self.conn.execute(
+            """SELECT id, fact, category, ts, valid_from, valid_to, recorded_at, epistemic
+               FROM l1_atoms WHERE id = ?""",
+            (atom_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "atom_id": row["id"],
+            "fact": row["fact"],
+            "category": row["category"],
+            "event_time": row["ts"],
+            "valid_from": row["valid_from"],
+            "valid_to": row["valid_to"],
+            "recorded_at": row["recorded_at"],
+            "epistemic": row["epistemic"],
+        }
+
+    def _expand_relation_neighbours(
+        self,
+        items: list[dict[str, Any]],
+        user_id: str | None,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """One optional hop from the best few results, as extra candidates.
+
+        Kept strictly additive and bounded: three seeds, at most four edges each,
+        five additions in total, each scored just below the memory that reached
+        it. Off by default, because the measured teardown attempts to feed graph
+        terms into ranking all hurt recall.
+        """
+        seen = {str(item.get("id")) for item in items}
+        added: list[dict[str, Any]] = []
+        for seed in items[:3]:
+            try:
+                edges = self.edges_of(str(seed.get("id")), user_id=user_id, limit=4)
+            except ValueError:
+                continue
+            for edge in edges:
+                if edge["relation"] == "supersedes":
+                    continue
+                other = edge["other_id"]
+                if other in seen:
+                    continue
+                row = self.conn.execute(
+                    """SELECT a.id, a.fact, a.category, a.source_id, a.ts, a.importance,
+                              a.access_count, a.epistemic
+                       FROM l1_atoms a
+                       WHERE a.id = ?
+                         AND NOT EXISTS (SELECT 1 FROM l1_atom_relations r
+                                         WHERE r.old_atom_id = a.id
+                                           AND r.relation = 'supersedes')
+                         AND NOT EXISTS (SELECT 1 FROM l1_consolidation c
+                                         WHERE c.atom_id = a.id
+                                           AND (c.canonical_id <> a.id OR c.archived = 1))""",
+                    (other,),
+                ).fetchone()
+                if row is None:
+                    continue
+                score = round(float(seed.get("score") or 0.0) * 0.9, 4)
+                added.append(
+                    {
+                        "id": row["id"],
+                        "fact": row["fact"],
+                        "category": row["category"],
+                        "semantic": False,
+                        "source_id": row["source_id"],
+                        "score": score,
+                        "retention": 1.0,
+                        "ts": row["ts"],
+                        "relation": edge["relation"],
+                        "_raw": score,
+                    }
+                )
+                seen.add(other)
+                if len(added) >= limit:
+                    return items + added
+        return items + added
+
+    # ------------------------------------------------------------------
+    # Tier 3: procedural memory
+    # ------------------------------------------------------------------
+    def add_procedure(
+        self,
+        trigger_pattern: str,
+        steps: list[str] | tuple[str, ...],
+        user_id: str = "default",
+        importance: float = 0.95,
+        ts: float | None = None,
+        recorded_at: float | None = None,
+    ) -> str:
+        """Store a replayable procedure as an atom with ordered steps.
+
+        The procedure is an ordinary L1 atom (category ``procedure``) plus an
+        ``l1_procedures`` row, so it inherits an L6 proof, supersession and
+        decay. ``trigger_pattern`` is what the procedure answers; ``steps`` is an
+        ordered list, not prose, so a cheap model can replay it. No model is
+        called to build either.
+        """
+        if not isinstance(trigger_pattern, str) or not trigger_pattern.strip():
+            raise ValueError("trigger_pattern must be a non-empty string")
+        if isinstance(steps, str) or not isinstance(steps, (list, tuple)):
+            raise TypeError("steps must be a list of strings")
+        cleaned = [str(step).strip() for step in steps]
+        if not 1 <= len(cleaned) <= 20:
+            raise ValueError("steps must contain between 1 and 20 steps")
+        if any(not step for step in cleaned):
+            raise ValueError("steps must not contain empty entries")
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+
+        now = time.time() if ts is None else float(ts)
+        recorded = time.time() if recorded_at is None else float(recorded_at)
+        text = f"When {trigger_pattern.strip()}: " + " -> ".join(cleaned)
+        self._seq += 1
+        log_id = f"L0_{self._sha256(text + str(now) + str(self._seq))[:16]}"
+        atom_id = f"L1_{self._sha256(log_id + text)[:16]}"
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO l0_logs VALUES (?, ?, ?, ?, ?, ?)",
+                (log_id, user_id, "procedure", text, "{}", now),
+            )
+            self.conn.execute(
+                """INSERT OR REPLACE INTO l1_atoms
+                   (id, user_id, fact, category, source_id, importance, access_count, ts,
+                    valid_from, valid_to, recorded_at, epistemic)
+                   VALUES (?, ?, ?, 'procedure', ?, ?, 0, ?, ?, NULL, ?, 'asserted')""",
+                (atom_id, user_id, text, log_id, float(importance), now, now, recorded),
+            )
+            self.conn.execute(
+                """INSERT OR REPLACE INTO l6_proof
+                   (atom_id, hash, source_log_id, raw_snippet, char_start, char_end, ts)
+                   VALUES (?, ?, ?, ?, 0, ?, ?)""",
+                (atom_id, self._sha256(text + log_id), log_id, text, len(text), now),
+            )
+            self.conn.execute(
+                """INSERT OR REPLACE INTO l1_procedures
+                   (atom_id, user_id, trigger_pattern, steps_json, success_count,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 0, ?, ?)""",
+                (
+                    atom_id,
+                    user_id,
+                    trigger_pattern.strip(),
+                    json.dumps(cleaned),
+                    now,
+                    now,
+                ),
+            )
+        self._semantic_cache = None
+        self._window_stats_cache.clear()
+        self._window_df_cache.clear()
+        self._atom_stats_cache = None
+        self._atom_df_cache.clear()
+        return atom_id
+
+    def procedures(
+        self,
+        trigger: str | None = None,
+        user_id: str = "default",
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Active procedures, best-success first, optionally matching a trigger.
+
+        Matching is token overlap on the trigger and the steps, not a model: a
+        query about "deploying the worker" reaches a procedure whose trigger says
+        "deploy worker". A procedure that was superseded or cold-archived is not
+        returned, exactly like any other atom.
+        """
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        rows = self.conn.execute(
+            """SELECT p.atom_id, p.trigger_pattern, p.steps_json, p.success_count,
+                      p.created_at, p.updated_at, a.fact, a.ts, a.epistemic
+               FROM l1_procedures p
+               JOIN l1_atoms a ON a.id = p.atom_id
+               WHERE p.user_id = ?
+                 AND NOT EXISTS (SELECT 1 FROM l1_atom_relations r
+                                 WHERE r.old_atom_id = a.id)
+                 AND NOT EXISTS (SELECT 1 FROM l1_consolidation c
+                                 WHERE c.atom_id = a.id
+                                   AND (c.canonical_id <> a.id OR c.archived = 1))
+               ORDER BY p.success_count DESC, p.created_at DESC""",
+            (user_id,),
+        ).fetchall()
+        wanted: set[str] = set()
+        if trigger is not None:
+            if not isinstance(trigger, str) or not trigger.strip():
+                raise ValueError("trigger must be a non-empty string or None")
+            wanted = {
+                self._stem(token)
+                for token in re.findall(r"\w+", trigger.lower())
+                if len(token) > 2
+            }
+        found = []
+        for row in rows:
+            steps = json.loads(row["steps_json"])
+            if wanted:
+                haystack = {
+                    self._stem(token)
+                    for token in re.findall(
+                        r"\w+", f"{row['trigger_pattern']} {' '.join(steps)}".lower()
+                    )
+                    if len(token) > 2
+                }
+                if not (wanted & haystack):
+                    continue
+            found.append(
+                {
+                    "atom_id": row["atom_id"],
+                    "trigger_pattern": row["trigger_pattern"],
+                    "steps": steps,
+                    "success_count": row["success_count"],
+                    "epistemic": row["epistemic"],
+                    "fact": row["fact"],
+                    "ts": row["ts"],
+                }
+            )
+            if len(found) >= limit:
+                break
+        return found
+
+    # ------------------------------------------------------------------
+    # Tier 4: epistemic state and outcome reinforcement
+    # ------------------------------------------------------------------
+    def reinforce(
+        self,
+        atom_id: str,
+        success: bool,
+        user_id: str | None = None,
+        ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Record how an atom's memory performed on a real task.
+
+        This is deliberately not retrieval frequency. A memory that was returned
+        and did not help is a liability, while one that solved the task is
+        evidence; ``success=True`` promotes the atom to ``verified`` and bumps a
+        procedure's success count, ``success=False`` demotes it to ``inferred``,
+        which decays faster in ``recall``. Nothing here rewrites ``fact``,
+        ``source_id`` or any ``l6_proof`` row, so ``get_proof()`` still verifies
+        afterwards, and every call appends to ``l1_outcomes``.
+        """
+        if not isinstance(atom_id, str) or not atom_id.strip():
+            raise ValueError("atom_id must be a non-empty string")
+        if not isinstance(success, bool):
+            raise TypeError("success must be a boolean")
+        row = self.conn.execute(
+            "SELECT id, user_id FROM l1_atoms WHERE id = ?", (atom_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("atom not found")
+        if user_id is not None and row["user_id"] != user_id:
+            raise ValueError("atom does not belong to the supplied user_id")
+        moment = time.time() if ts is None else float(ts)
+        epistemic = "verified" if success else "inferred"
+        with self.conn:
+            self.conn.execute(
+                "UPDATE l1_atoms SET epistemic = ? WHERE id = ?", (epistemic, atom_id)
+            )
+            if success:
+                self.conn.execute(
+                    "UPDATE l1_procedures SET success_count = success_count + 1, "
+                    "updated_at = ? WHERE atom_id = ?",
+                    (moment, atom_id),
+                )
+            self.conn.execute(
+                """INSERT INTO l1_outcomes
+                   (atom_id, user_id, success, epistemic_after, ts)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (atom_id, row["user_id"], int(success), epistemic, moment),
+            )
+        procedure = self.conn.execute(
+            "SELECT success_count FROM l1_procedures WHERE atom_id = ?", (atom_id,)
+        ).fetchone()
+        return {
+            "atom_id": atom_id,
+            "success": success,
+            "epistemic": epistemic,
+            "success_count": int(procedure["success_count"]) if procedure else None,
+        }
+
+    # ------------------------------------------------------------------
     # Tier 3: deterministic consolidation, promotion and cold archival
     # ------------------------------------------------------------------
     def _semantic_atom_ids(self, user_id: str | None) -> set[str]:
@@ -2687,7 +3273,8 @@ class InfinityDB:
             LEFT JOIN l0_logs l ON l.id = a.source_id
             WHERE 1 = 1
               AND NOT EXISTS (
-                  SELECT 1 FROM l1_atom_relations r WHERE r.old_atom_id = a.id
+                  SELECT 1 FROM l1_atom_relations r
+                  WHERE r.old_atom_id = a.id AND r.relation = 'supersedes'
               )
         """
         edge_sql = (
@@ -2710,7 +3297,10 @@ class InfinityDB:
         # Atoms that were ever superseded (either side of the edge) are evidence
         # of change, so they are neither merged nor promoted.
         superseded: set[str] = set()
-        relation_sql = "SELECT old_atom_id, new_atom_id FROM l1_atom_relations"
+        relation_sql = (
+            "SELECT old_atom_id, new_atom_id FROM l1_atom_relations "
+            "WHERE relation = 'supersedes'"
+        )
         for row in self.conn.execute(relation_sql).fetchall():
             superseded.add(row["old_atom_id"])
             superseded.add(row["new_atom_id"])
@@ -3125,7 +3715,7 @@ class InfinityDB:
             FROM l1_atom_relations r
             JOIN l1_atoms old ON old.id = r.old_atom_id
             JOIN l1_atoms new ON new.id = r.new_atom_id
-            WHERE r.user_id = ?
+            WHERE r.user_id = ? AND r.relation = 'supersedes'
             ORDER BY r.created_at DESC
             LIMIT ?
             """,

@@ -38,6 +38,9 @@ STATIC_CATEGORIES = frozenset(
         "preference",
         "dislike",
         "policy",
+        # A procedure is a skill, not a fact about today: it belongs in the
+        # cached prefix with the other slow-changing truths.
+        "procedure",
     }
 )
 

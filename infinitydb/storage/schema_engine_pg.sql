@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS l1_atoms (
     importance    DOUBLE PRECISION NOT NULL,
     access_count  INTEGER NOT NULL DEFAULT 0,
     ts            DOUBLE PRECISION NOT NULL,
+    valid_from    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    valid_to      DOUBLE PRECISION,
+    recorded_at   DOUBLE PRECISION NOT NULL DEFAULT 0,
+    epistemic     TEXT NOT NULL DEFAULT 'asserted',
     fact_tsv      tsvector GENERATED ALWAYS AS (
                       to_tsvector('simple', coalesce(fact, ''))
                   ) STORED
@@ -102,13 +106,38 @@ CREATE TABLE IF NOT EXISTS l1_atom_relations (
     old_atom_id TEXT NOT NULL,
     new_atom_id TEXT NOT NULL,
     user_id     TEXT NOT NULL,
-    relation    TEXT NOT NULL CHECK (relation = 'supersedes'),
+    relation    TEXT NOT NULL CHECK (
+        relation IN ('supersedes', 'caused_by', 'part_of', 'requires_skill')
+    ),
     created_at  DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (old_atom_id, new_atom_id),
     CHECK (old_atom_id <> new_atom_id)
 );
 CREATE INDEX IF NOT EXISTS idx_l1_relations_user_time
     ON l1_atom_relations(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS l1_procedures (
+    atom_id         TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL,
+    trigger_pattern TEXT NOT NULL,
+    steps_json      TEXT NOT NULL,
+    success_count   INTEGER NOT NULL DEFAULT 0,
+    created_at      DOUBLE PRECISION NOT NULL,
+    updated_at      DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_l1_procedures_user
+    ON l1_procedures(user_id, success_count);
+
+CREATE TABLE IF NOT EXISTS l1_outcomes (
+    id              BIGSERIAL PRIMARY KEY,
+    atom_id         TEXT NOT NULL,
+    user_id         TEXT NOT NULL,
+    success         INTEGER NOT NULL,
+    epistemic_after TEXT NOT NULL,
+    ts              DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_l1_outcomes_user
+    ON l1_outcomes(user_id, ts);
 
 CREATE TABLE IF NOT EXISTS l1_entity_edges (
     id         TEXT PRIMARY KEY,

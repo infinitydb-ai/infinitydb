@@ -21,9 +21,12 @@ with the gap named), **absent** (not implemented).
 | Zero-LLM ingestion | **present** | The write path never calls a model or the network: rule-based extraction plus deterministic state diffing in `_add` / `_extract`. |
 | Sub-5 ms P99 write | **present, measured** | 3.53 / 3.76 / 3.77 ms P99 across three runs, 2,000 facts, 10 tenants (`benchmarks/latency_targets.py`). |
 | Sub-100M ONNX models (embeddings + NER) | **absent** | `pyproject.toml` has `dependencies = []` and no ONNX runtime. Extraction is regex/rule based, and dense vectors are opt-in through a caller-supplied embedder (`index_dense`). This is *why* writes are fast; it is also why the engine has no semantic similarity by default. |
-| Async "dreaming" workers (dedupe, summarize, consolidate) | **partial** | `InfinityDB.consolidate()` is a synchronous, deterministic consolidation pass: it folds duplicate atoms into a canonical one with an evidence count and merged L0 pointers, promotes repeated facts to slower-decaying semantic memories, and cold-archives single mentions below a retention floor. There is still **no background worker or scheduler** (the caller decides when a cycle runs), no summariser and no procedural-skill extraction, and the pass is SQLite-only. Correction stays explicit and synchronous (`supersede_fact`, `correct_fact`). Measured below. |
-| Bi-temporal facts: `valid_at` + `recorded_at` | **partial** | The behaviour exists under different names. `l1_atoms.ts` is *event* time and `recall(as_of=...)` reads history at a point in time; `l1_atom_relations.created_at` is *recorded* time; late-arriving facts are recorded without rewriting the past (`add(..., when=)`). The literal columns `valid_at`/`recorded_at` do not exist, and `l1_entity_edges` carries only `ts`. |
-| Supersede without deleting audit history | **present** | `l1_atom_relations` with `relation='supersedes'`; superseded atoms stay queryable via `as_of` and are excluded from current recall by a `NOT EXISTS` clause (`tests/test_v110_temporal.py`, `tests/test_graph.py`). |
+| Async "dreaming" workers (dedupe, summarize, consolidate) | **partial** | `InfinityDB.consolidate()` is a synchronous, deterministic consolidation pass: it folds duplicate atoms into a canonical one with an evidence count and merged L0 pointers, promotes repeated facts to slower-decaying semantic memories, and cold-archives single mentions below a retention floor. There is still **no background worker or scheduler** (the caller decides when a cycle runs), no summariser and no extraction of procedures from transcripts — a procedure is stored only when code calls `add_procedure()` explicitly — and the pass is SQLite-only. Correction stays explicit and synchronous (`supersede_fact`, `correct_fact`). Measured below. |
+| Bi-temporal facts: `valid_at` + `recorded_at` | **present** | `l1_atoms` carries both clocks as columns: `ts`/`valid_from` are event time, `valid_to` closes the interval when a fact is superseded (NULL = still current), and `recorded_at` is transaction time — wall clock by default, settable as `add(..., recorded_at=…)` for imports so a late load cannot claim it knew a fact earlier than it did. `recall(query, as_of=T, recorded_before=R)` answers the two different questions separately (what was true at T, and what the store had learned by R), and `atom_interval(atom_id)` returns all four values. Databases created before this change migrate in place on open: columns are `ALTER`ed in, `valid_from`/`recorded_at` are backfilled from `ts` rather than invented, and the relation table is rebuilt to widen its `CHECK`. `valid_at` remains a name this API does not use. |
+| Supersede without deleting audit history | **present** | `l1_atom_relations` with `relation='supersedes'`; superseded atoms stay queryable via `as_of` and are excluded from current recall by a `NOT EXISTS` clause scoped to `relation='supersedes'` (`tests/test_v110_temporal.py`, `tests/test_graph.py`). The `alpha-v2` interval guards are now in the core `supersede_fact()`: it refuses to close an interval twice, refuses a supersession timestamped before the superseded fact's `valid_from` or the replacement's, and keeps the existing cycle and cross-tenant checks. |
+| Typed causal edges | **present** | `l1_atom_relations` accepts `supersedes`, `caused_by`, `part_of` and `requires_skill` (SQLite `CHECK` and the PostgreSQL schema agree). `link_facts(src, dst, relation)` writes one, `edges_of(atom_id)` reads every edge touching an atom in both directions, and `recall(..., expand_relations=True)` adds at most one hop from the three best results — max four edges each, five additions, each scored just below the memory that reached it. Off by default, because every graph signal measured on LoCoMo so far hurt recall at equal slots. Writing an edge never touches either atom or its L6 proof. |
+| Procedural atoms | **present (no extraction)** | `add_procedure(trigger_pattern, steps, user_id)` stores an ordered step list beside a normal L1 atom — category `procedure`, an L0 log row and a verifiable L6 proof, so it inherits supersession, decay and provenance — in `l1_procedures` with `success_count`. `procedures(trigger, user_id)` returns active ones best-success first with token-overlap matching, and `recall(layout="zones")` routes them to Zone 1 (static) with the other slow-changing truths. No model is called; nothing yet infers a procedure from a transcript, which is the gap. |
+| Epistemic status + outcome reinforcement | **present** | `l1_atoms.epistemic` is `asserted` (default) / `inferred` / `verified`. `reinforce(atom_id, success)` sets `verified` on success and `inferred` on failure, bumps a procedure's `success_count`, and appends to `l1_outcomes`; it never rewrites `fact`, `source_id` or `l6_proof`, so `get_proof()` still verifies afterwards (asserted by test). `inferred` memories decay faster — their L5 stability is multiplied by 0.4 in `recall()` — so an unconfirmed inference ages out before an assertion does. This is outcome-keyed, not retrieval-keyed: it is only as good as the labels the caller supplies, and no harness here supplies them yet. |
 | HNSW dense index | **partial** | In `alpha-v2` only (optional `hnswlib`, persistent indexes with fingerprint recovery, `infinitydb-ann-bench`). The stable core stores normalised vectors in `l2_vectors` and scores them **exactly** — no ANN index. |
 | BM25 lexical search | **present** | SQLite FTS5 with real IDF-weighted BM25 scoring in `_recall_atoms` (`k1=1.2`, `b=0.3`), plus a stemmed-prefix fallback for inflection mismatches. |
 | Graph traversal in the same pipeline | **present** | `l1_entity_edges` (subject/predicate/object, indexed both ways) is traversed inside `recall` for bridge/multi-hop assembly; this is what Phase 2i–2k bought (multi-hop 0.4939 → 0.6260). |
@@ -107,6 +110,41 @@ What the curve says, in the order a reader should distrust it:
   reader, no judge, one dataset, one host, and the tau schedule is a choice rather
   than a derived optimum. The token column moves ~1% because packing already bounds
   it; anyone quoting consolidation as a token-cost feature is quoting the raw arm.
+
+## Sprint 3, as measured, and what it does not measure
+
+The four Sprint 3 capabilities are additive and off by default (`recorded_before=None`,
+`expand_relations=False`, `epistemic='asserted'`), so the published retrieval numbers
+have to be unmoved. Re-running the two rows the report names, on all 470 answerable
+questions with the same harness, dataset and budget
+(`benchmarks/consolidation_curve.py --cycles 0 2`, [results](sprint3-regression.json),
+run fingerprint `25524baff9128ba6`, dataset sha256 `d6f21ea9…`):
+
+| cycle (tau) | tokens/q | session-any@10 | session-all@10 | turn-any@10 | KU ordering |
+| --- | --- | --- | --- | --- | --- |
+| 0 (none) | 563.5 | **91.91%** | 70.85% | 48.30% | 77.46% |
+| 2 (0.05) | 561.9 | 92.13% | 71.06% | 48.51% | **80.00%** |
+
+Every token and quality column is identical to
+`longmemeval-s-consolidation.json`, not merely close: 563.5/561.9 tokens, 91.91/92.13
+session-any, 70.85/71.06 session-all, 48.30/48.51 turn-any, 77.46/80.00 KU ordering.
+Only search p50 moved (24.17 → 24.01 ms, 17.17 → 17.53 ms), which is host noise on a
+shared VM and is not a regression in either direction.
+
+The tests that cover the new behaviour are `tests/test_sprint3.py` (11 cases: dual-clock
+reads, the interval guards, typed edges and the opt-in hop, procedure round-trip into
+Zone 1, promotion/demotion with the proof unchanged, faster decay for `inferred`, and a
+legacy database migrating in place); the suite is 268 passing. Writing them found a real
+bug the feature would have shipped: every `NOT EXISTS (… old_atom_id …)` filter that
+excludes superseded atoms counted *any* relation, so the first `caused_by` edge silently
+hid the atom on its source side. All of those filters are now scoped to
+`relation='supersedes'` in both dialects.
+
+What this does **not** measure: there is no benchmark for procedures, typed edges or
+epistemic state. LongMemEval-S has no skill labels and no task-outcome labels, so
+`expand_relations` and `reinforce()` are covered by tests, not by a score. Their value
+here is that they exist without moving the numbers that were already published — not
+that they were shown to improve retrieval.
 
 ## What "100x faster than Mem0/Zep/Cognee" can and cannot be said
 

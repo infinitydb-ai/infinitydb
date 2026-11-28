@@ -211,7 +211,8 @@ class SqliteEngineStore:
         sql = """
             SELECT w.rowid AS window_rowid, w.atom_id, w.session_id, w.seq,
                    w.turn_text, w.window_text, w.ts,
-                   a.category, a.source_id, a.importance, a.access_count
+                   a.category, a.source_id, a.importance, a.access_count,
+                   a.recorded_at
             FROM l1_turn_windows_fts f
             JOIN l1_turn_windows w ON w.rowid = f.rowid
             JOIN l1_atoms a ON a.id = w.atom_id
@@ -220,6 +221,7 @@ class SqliteEngineStore:
               AND NOT EXISTS (
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = w.atom_id
+                    AND r.relation = 'supersedes'
                     AND (? IS NULL OR r.created_at <= ?)
               )
               AND NOT EXISTS (
@@ -320,7 +322,7 @@ class SqliteEngineStore:
             return []
         sql = """
             SELECT a.id, a.user_id, a.fact, a.category, a.source_id,
-                   a.importance, a.access_count, a.ts
+                   a.importance, a.access_count, a.ts, a.epistemic, a.recorded_at
             FROM l1_atoms_fts f
             JOIN l1_atoms a ON a.rowid = f.rowid
             WHERE l1_atoms_fts MATCH ?
@@ -328,6 +330,7 @@ class SqliteEngineStore:
               AND NOT EXISTS (
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = a.id
+                    AND r.relation = 'supersedes'
                     AND (? IS NULL OR r.created_at <= ?)
               )
               AND NOT EXISTS (
@@ -360,13 +363,14 @@ class SqliteEngineStore:
         marks = ",".join("?" for _ in categories)
         sql = f"""
             SELECT a.id, a.user_id, a.fact, a.category, a.source_id,
-                   a.importance, a.access_count, a.ts
+                   a.importance, a.access_count, a.ts, a.epistemic, a.recorded_at
             FROM l1_atoms a
             WHERE a.category IN ({marks})
               AND (? IS NULL OR a.ts <= ?)
               AND NOT EXISTS (
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = a.id
+                    AND r.relation = 'supersedes'
                     AND (? IS NULL OR r.created_at <= ?)
               )
               AND NOT EXISTS (
@@ -578,7 +582,8 @@ class PostgresEngineStore:
             """
             SELECT w.rid AS window_rowid, w.atom_id, w.session_id, w.seq,
                    w.turn_text, w.window_text, w.ts,
-                   a.category, a.source_id, a.importance, a.access_count
+                   a.category, a.source_id, a.importance, a.access_count,
+                   a.recorded_at
             FROM l1_turn_windows w
             JOIN l1_atoms a ON a.id = w.atom_id
             WHERE w.window_tsv @@ to_tsquery('public.infinitydb_porter'::regconfig, %s)
@@ -586,6 +591,7 @@ class PostgresEngineStore:
               AND NOT EXISTS (
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = w.atom_id
+                    AND r.relation = 'supersedes'
                     AND (%s::double precision IS NULL OR r.created_at <= %s::double precision)
               )
               AND (%s::text IS NULL OR w.user_id = %s)
@@ -676,13 +682,14 @@ class PostgresEngineStore:
         rows = self._raw.execute(
             """
             SELECT a.id, a.user_id, a.fact, a.category, a.source_id,
-                   a.importance, a.access_count, a.ts
+                   a.importance, a.access_count, a.ts, a.epistemic, a.recorded_at
             FROM l1_atoms a
             WHERE a.fact_tsv @@ to_tsquery('simple', %s)
               AND (%s::double precision IS NULL OR a.ts <= %s::double precision)
               AND NOT EXISTS (
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = a.id
+                    AND r.relation = 'supersedes'
                     AND (%s::double precision IS NULL OR r.created_at <= %s::double precision)
               )
               AND (%s::text IS NULL OR a.user_id = %s)
@@ -721,13 +728,14 @@ class PostgresEngineStore:
         rows = self._raw.execute(
             """
             SELECT a.id, a.user_id, a.fact, a.category, a.source_id,
-                   a.importance, a.access_count, a.ts
+                   a.importance, a.access_count, a.ts, a.epistemic, a.recorded_at
             FROM l1_atoms a
             WHERE a.category = ANY(%s::text[])
               AND (%s::double precision IS NULL OR a.ts <= %s::double precision)
               AND NOT EXISTS (
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = a.id
+                    AND r.relation = 'supersedes'
                     AND (%s::double precision IS NULL OR r.created_at <= %s::double precision)
               )
               AND (%s::text IS NULL OR a.user_id = %s)

@@ -114,6 +114,46 @@ a token saving here. Caveats: cycle-0 latency was measured at 24.2 ms against 13
 in the quieter published run, so compare within-run deltas only; retrieval proxies, no
 reader; one dataset, one host.
 
+## Sprint 3 regression: dual clocks, typed edges, procedures, epistemic state
+
+Sprint 3's four capabilities are additive and off by default (`recorded_before=None`,
+`expand_relations=False`, `epistemic='asserted'`), so the check is that the published
+numbers do not move. `consolidation_curve.py --cycles 0 2` re-runs the two rows the
+report names, on all 470 answerable questions, same `k=10`, `budget_tokens=600`,
+tiktoken `cl100k_base`:
+
+```bash
+python benchmarks/consolidation_curve.py --cycles 0 2 \
+    --output benchmarks/sprint3-regression.json
+```
+
+The run is chunkable — `--start N --count M` appends to
+`benchmarks/sprint3-regression.jsonl` and dedupes on resume, then `--count 0`
+aggregates:
+
+```bash
+for s in 0 100 200 300 400; do
+  python benchmarks/consolidation_curve.py --cycles 0 2 \
+      --start $s --count 100 --output benchmarks/sprint3-regression.json
+done
+python benchmarks/consolidation_curve.py --cycles 0 2 --count 0 \
+    --output benchmarks/sprint3-regression.json
+```
+
+Measured (`benchmarks/sprint3-regression.json`, run fingerprint `25524baff9128ba6`,
+dataset sha256 `d6f21ea9…`, Sprint 3 uncommitted on top of `bfd6fc6`):
+
+| cycle (tau) | tokens/q | session-any@10 | session-all@10 | turn-any@10 | KU ordering | vs `longmemeval-s-consolidation.json` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 (none) | 563.5 | **91.91%** | 70.85% | 48.30% | 77.46% | identical on every column |
+| 2 (0.05) | 561.9 | 92.13% | 71.06% | 48.51% | **80.00%** | identical on every column |
+
+Search p50 moved 24.17 → 24.01 ms and 17.17 → 17.53 ms; that is host noise, and it is
+the only column that differs. Read this artifact as an absence-of-change proof, not as
+evidence that typed edges or reinforcement help: LongMemEval-S carries no skill or
+task-outcome labels, so `expand_relations` and `reinforce()` are covered by
+`tests/test_sprint3.py` rather than by a score.
+
 ## Competitor comparisons: the LoCoMo arena
 
 `benchmarks/arena/` runs real memory systems on the public LoCoMo dataset — InfinityDB, mem0 2.2.1 OSS (`infer=False`), an optional cross-encoder rerank row, and a free BM25 + dense `hybrid` control — with identical turns, questions, `top_k` and scoring, and keeps every raw retrieved-memory row:
