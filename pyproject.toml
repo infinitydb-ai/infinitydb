@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "infinitydb-ai"
-version = "1.5.0"
+version = "1.6.0"
 description = "InfinityDB - High-performance open-source agent memory engine"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -18,14 +18,15 @@ Repository = "https://github.com/infinitydb-ai/infinitydb"
 Issues = "https://github.com/infinitydb-ai/infinitydb/issues"
 
 [project.scripts]
-infinitydb-mcp = "infinitydb.mcp_server:run_server"
+infinitydb = "infinitydb.cli:main"
+infinitydb-mcp = "infinitydb.mcp_server:main"
 infinitydb-demo = "infinitydb.demo:main"
 infinitydb-audit = "infinitydb.audit:main"
 infinitydb-migrate = "infinitydb.migrate:main"
 infinitydb-evidence = "infinitydb.evidence:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6", "langgraph-checkpoint>=2.0"]
+dev = ["pytest>=8.0", "ruff>=0.6", "langgraph-checkpoint>=2.0", "cryptography>=42.0.0"]
 # Opt-in local semantic recall. The default install stays dependency-free; this
 # extra pulls ONNX Runtime through fastembed for a local embedder and
 # cross-encoder (no API key, no network call after the model download).
@@ -36,6 +37,10 @@ langgraph = ["langgraph-checkpoint>=2.0"]
 # InfinityDB(dsn=...). The storage contract also needs the pgvector extension
 # (CREATE EXTENSION vector); the Python pgvector package is not needed.
 postgres = ["psycopg[binary,pool]>=3.1"]
+# Opt-in enterprise sovereignty (infinitydb.crypto): per-entity AES-256-GCM
+# keys, crypto-shredding, Ed25519 agent provenance and role ACLs. The default
+# install still has zero runtime dependencies.
+crypto = ["cryptography>=42.0.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["infinitydb"]

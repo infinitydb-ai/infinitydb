@@ -305,6 +305,8 @@ class InfinityDB:
         dsn: str | None = None,
         tenant_id: str = "default",
         initialize: bool = True,
+        auto_consolidate_every: int | None = None,
+        auto_consolidate_tau: float = DEFAULT_TAU,
     ) -> None:
         """Open the engine on SQLite (``db_path``) or PostgreSQL (``dsn``).
 
@@ -323,9 +325,37 @@ class InfinityDB:
 
         ``initialize=False`` skips the one-time DDL, for callers that manage
         their own migrations.
+
+        ``auto_consolidate_every`` turns the consolidation pass into a schedule:
+        after every N successful ``add()`` calls for a user, the engine runs
+        ``consolidate(tau=auto_consolidate_tau)`` for that user itself. The
+        counter lives in SQLite (``l1_write_counts``), so it survives a reopen
+        instead of restarting on every process; ``None`` (the default) keeps the
+        caller in charge, and nothing is written to memory or the network either
+        way.
         """
         if dsn is not None and db_path != ":memory:":
             raise ValueError("pass either db_path (SQLite) or dsn (PostgreSQL), not both")
+        if auto_consolidate_every is not None:
+            if (
+                isinstance(auto_consolidate_every, bool)
+                or not isinstance(auto_consolidate_every, int)
+                or auto_consolidate_every < 1
+            ):
+                raise ValueError("auto_consolidate_every must be a positive integer or None")
+        if (
+            isinstance(auto_consolidate_tau, bool)
+            or not isinstance(auto_consolidate_tau, (int, float))
+            or not math.isfinite(float(auto_consolidate_tau))
+            or not 0.0 <= float(auto_consolidate_tau) <= 1.0
+        ):
+            raise ValueError("auto_consolidate_tau must be a finite number in [0, 1]")
+        self.auto_consolidate_every = auto_consolidate_every
+        self.auto_consolidate_tau = float(auto_consolidate_tau)
+        # The most recent scheduled pass, so a caller can see what ran and when.
+        self.last_auto_consolidation: dict[str, Any] | None = None
+        # Facts refused by a SwarmACL, for a caller that wants to audit denials.
+        self.denied_writes = 0
         self._store = open_engine_store(
             db_path=None if dsn is not None else db_path,
             dsn=dsn,
@@ -653,6 +683,15 @@ class InfinityDB:
             );
             CREATE INDEX IF NOT EXISTS idx_l1_outcomes_user
                 ON l1_outcomes(user_id, ts);
+
+            -- Automatic-consolidation schedule, per user scope. It lives in the
+            -- database rather than in the process, so reopening a store resumes
+            -- the count instead of restarting it.
+            CREATE TABLE IF NOT EXISTS l1_write_counts (
+                user_id TEXT PRIMARY KEY,
+                write_count INTEGER NOT NULL DEFAULT 0,
+                last_consolidated_at REAL
+            );
             """
         )
         # Migrate existing L4 policy tables without changing legacy global policies.
@@ -937,6 +976,8 @@ class InfinityDB:
         extractor: Any = None,
         normalise_dates: bool = False,
         recorded_at: float | None = None,
+        acl: Any = None,
+        agent_roles: list[str] | None = None,
     ) -> str:
         """Atomically ingest one conversation across all memory layers.
 
@@ -963,9 +1004,17 @@ class InfinityDB:
         should be set explicitly when importing history so
         ``recall(as_of=..., recorded_before=...)`` can separate "when it was
         true" from "when we found out".
+
+        ``acl`` and ``agent_roles`` apply a write policy: when both are given,
+        every extracted fact is offered to ``acl.acl_write(agent_roles, category)``
+        and refused facts are neither stored nor indexed. ``acl`` is any object
+        with ``acl_read``/``acl_write`` (see ``infinitydb.crypto.sovereign``), so
+        the core keeps no dependency on it. Refusals are counted in
+        ``denied_writes`` rather than raising, so a multi-agent writer can store
+        the facts it is allowed to store.
         """
         with self.conn:
-            return self._add(
+            log_id = self._add(
                 conversation=conversation,
                 user_id=user_id,
                 session_id=session_id,
@@ -975,7 +1024,48 @@ class InfinityDB:
                 extractor=extractor,
                 normalise_dates=normalise_dates,
                 recorded_at=recorded_at,
+                acl=acl,
+                agent_roles=agent_roles,
             )
+        self._maybe_auto_consolidate(user_id)
+        return log_id
+
+    def _maybe_auto_consolidate(self, user_id: str) -> dict[str, Any] | None:
+        """Run a scheduled consolidation pass when this write hit the interval.
+
+        The count is per user scope and persisted, and the trigger is
+        ``count % auto_consolidate_every == 0``, so the schedule is reproducible
+        across reopens. ``consolidate()`` is idempotent, which is what makes a
+        second pass at the same count produce the same rows rather than drift.
+        """
+        if not self.auto_consolidate_every:
+            return None
+        if self._store.backend_name != "sqlite":
+            # Consolidation is SQLite-only today; scheduling it elsewhere would
+            # fail after the write had already succeeded.
+            return None
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO l1_write_counts (user_id, write_count, last_consolidated_at)
+                   VALUES (?, 1, NULL)
+                   ON CONFLICT(user_id) DO UPDATE SET write_count = write_count + 1""",
+                (user_id,),
+            )
+            row = self.conn.execute(
+                "SELECT write_count FROM l1_write_counts WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        count = int(row["write_count"])
+        if count % self.auto_consolidate_every != 0:
+            return None
+        report = self.consolidate(user_id=user_id, tau=self.auto_consolidate_tau)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE l1_write_counts SET last_consolidated_at = ? WHERE user_id = ?",
+                (time.time(), user_id),
+            )
+        self.last_auto_consolidation = report
+        return report
 
     def _add(
         self,
@@ -988,6 +1078,8 @@ class InfinityDB:
         extractor: Any = None,
         normalise_dates: bool = False,
         recorded_at: float | None = None,
+        acl: Any = None,
+        agent_roles: list[str] | None = None,
     ) -> str:
         """Ingest raw conversation or tool log into L0-L6 Brain pipeline.
 
@@ -1147,6 +1239,26 @@ class InfinityDB:
                     extracted_atoms.append((atom_id, fact, cat, weight, -1, -1))
                 if cat in ("fact", "preference", "event", "profile"):
                     extractor_turns.append((atom_id, fact))
+
+        # Role-based write filtering. Refused facts are dropped before the atom
+        # loop, and from the turn lists, so neither the atom nor a window that
+        # would expose it is created.
+        if acl is not None and agent_roles is not None:
+            kept_atoms = []
+            for entry in extracted_atoms:
+                if acl.acl_write(agent_roles, entry[2]):
+                    kept_atoms.append(entry)
+                else:
+                    self.denied_writes += 1
+            if len(kept_atoms) != len(extracted_atoms):
+                kept_ids = {entry[0] for entry in kept_atoms}
+                extracted_atoms = kept_atoms
+                dialogue_turns = [
+                    turn for turn in dialogue_turns if turn[0] in kept_ids
+                ]
+                extractor_turns = [
+                    turn for turn in extractor_turns if turn[0] in kept_ids
+                ]
 
         for atom_id, fact, cat, weight, start_idx, end_idx in extracted_atoms:
             # Store L1 Atom
@@ -2345,6 +2457,8 @@ class InfinityDB:
         layout: str = "ranked",
         recorded_before: float | None = None,
         expand_relations: bool = False,
+        agent_roles: list[str] | None = None,
+        acl: Any = None,
     ) -> dict[str, Any]:
         """Hybrid memory recall combining BM25 keyword matching, causal links,
 
@@ -2495,6 +2609,8 @@ class InfinityDB:
             raise ValueError("recorded_before must be a finite Unix timestamp or None")
         if not isinstance(expand_relations, bool):
             raise TypeError("expand_relations must be a boolean")
+        if acl is not None and not (hasattr(acl, "acl_read") and hasattr(acl, "acl_write")):
+            raise TypeError("acl must provide acl_read() and acl_write()")
         if dense is not None:
             if not (isinstance(dense, (tuple, list)) and len(dense) == 3):
                 raise TypeError("dense must be a (embedder, model, weight) tuple or None")
@@ -2601,6 +2717,15 @@ class InfinityDB:
         # a caller that never asks for it sees exactly the previous ranking.
         if expand_relations and top_k:
             top_k = self._expand_relation_neighbours(top_k, user_id)
+
+        # Role-based read filtering, applied before packing so a denied memory
+        # cannot consume part of the budget.
+        if acl is not None and agent_roles is not None:
+            top_k = [
+                item
+                for item in top_k
+                if acl.acl_read(agent_roles, str(item.get("category") or ""))
+            ]
 
         # Calibrated [0, 1] confidence, and the optional abstention gate. This
         # runs before the token budget hands out slots because the gate asks

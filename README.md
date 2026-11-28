@@ -34,17 +34,35 @@ InfinityDB is an MCP server first: Claude Code, Cursor, Windsurf and any MCP hos
 get local long-term memory with no clone, no API key and no service to run.
 
 ```bash
-# Claude Code
+pip install infinitydb-ai          # zero runtime dependencies
+infinitydb doctor                  # 5/5 end-to-end checks, exit 0 only if clean
+infinitydb install --target all    # Cursor, Claude Code and Claude Desktop
+```
+
+`install` writes the absolute path of the interpreter that ran it, so the host
+starts the same virtualenv the package is installed in, and it copies every
+config it touches to a timestamped `.bak` first — unrelated keys are preserved.
+Then restart the host: it exposes 18 tools, including `recall_memory` (scoped by
+session, entity, dual-clock point-in-time and token budget), `entity_graph`,
+`contradictions`, `verify_proof`, and the Sprint 3 set (`infinitydb_add_procedure`,
+`infinitydb_reinforce`, `infinitydb_link_atoms`, `infinitydb_as_of`,
+`infinitydb_consolidate`).
+
+`infinitydb status --db ~/.infinitydb/memory.db` prints active/superseded/archived
+atoms, typed edge counts, procedure count and whether every L6 proof verifies.
+For a remote or shared server, `infinitydb serve --transport sse --port 8765`
+serves the same tools over HTTP+SSE; install the client side with
+`infinitydb install --target cursor --transport sse`.
+
+No virtualenv to keep in sync? `uvx` works too:
+
+```bash
 claude mcp add infinitydb -- uvx --from infinitydb-ai infinitydb-mcp
 ```
 
-`uvx` fetches the package into an ephemeral environment and runs the console
-script, so there is no virtualenv to keep in sync. It exposes 13 tools, including
-`recall_memory` (scoped by session, entity, point-in-time and token budget),
-`entity_graph`, `contradictions` and `verify_proof`. Any other host needs one
-`mcpServers` entry: [docs/MCP_SERVER.md](docs/MCP_SERVER.md) has the copy-paste
-JSON for Claude Desktop and Cursor, plus the `Stop`-hook that captures a
-transcript incrementally.
+Any other host needs one `mcpServers` entry: [docs/MCP_SERVER.md](docs/MCP_SERVER.md)
+has the copy-paste JSON for Claude Desktop and Cursor, plus the `Stop`-hook that
+captures a transcript incrementally.
 
 Measured cost of adoption (same page): 0 third-party packages, ~2 ms p50 per
 recall through the transport, 19.8 MB peak RSS.
@@ -451,6 +469,36 @@ latency win. SQLite is single-tenant per file; on PostgreSQL each tenant gets it
 own schema selected by the connection's `search_path`, so the engine's table
 names stay tenant-local even for a superuser that bypasses Row-Level Security.
 See [docs/STORAGE.md](docs/STORAGE.md).
+
+---
+
+## Sovereignty, signatures and swarm ACLs (optional)
+
+Deployments that must prove custody of memory add one extra:
+
+```bash
+pip install "infinitydb-ai[crypto]"
+```
+
+```python
+from infinitydb.crypto import PerEntityKMS, SovereignVault
+
+vault = SovereignVault(PerEntityKMS("keys.keyring"), "memories.sealed.db")
+vault.add("Caroline: I work at the hospital.", user_id="caroline", ts=1_700_000_000)
+vault.recall("where does Caroline work", user_id="caroline")
+vault.shred_entity("caroline")      # one DELETE of the data key; reads return [shredded]
+```
+
+Atoms are stored as AES-256-GCM ciphertext in a file separate from the keyring
+(`enc:v1:<nonce>:<ct>`), so a stolen memory file decrypts nothing and a stolen
+keyring holds no data. `verify_proof()` keeps answering after a shred because the
+SHA-256 chain is over the ciphertext. This is a **compliance mode, not a faster
+path**: sealed atoms cannot use the BM25 ranker, so the vault ranks decrypted
+payloads itself and its retrieval quality is unmeasured. The same extra adds
+`AgentProvenanceSigner` (Ed25519 over each write, verified when
+`require_signed_writes=True`) and `SwarmACL` (role-based read/write filtering,
+passed to `add()`/`recall()` as a duck-typed argument; unknown roles are denied).
+`import infinitydb` never requires `cryptography`.
 
 ---
 

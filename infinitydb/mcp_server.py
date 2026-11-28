@@ -18,10 +18,15 @@ Tools:
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import queue
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
+from urllib.parse import parse_qs, urlparse
 
 from infinitydb import audit
 from infinitydb.core.engine import InfinityDB
@@ -29,7 +34,7 @@ from infinitydb.core.engine import InfinityDB
 SERVER_NAME = "infinitydb"
 # Must match pyproject.toml: MCP hosts display this, and a stale value makes an
 # installed server look older than the package it came from.
-SERVER_VERSION = "1.5.0"
+SERVER_VERSION = "1.6.0"
 
 def default_db_path() -> str:
     """Absolute by default, in the same place `infinitydb.capture` writes.
@@ -261,6 +266,100 @@ TOOLS = [
         "description": "Counts per memory layer for the active database.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "infinitydb_add_procedure",
+        "description": (
+            "Store a replayable procedure: a trigger pattern and an ordered list of "
+            "steps. It becomes a normal memory (provable, supersedable, decaying) and "
+            "is routed to the static zone so it stays in the cached prefix."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "trigger_pattern": {"type": "string", "description": "What the procedure answers."},
+                "steps": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Ordered steps, 1 to 20.",
+                },
+                "user_id": {"type": "string", "default": "default"},
+            },
+            "required": ["trigger_pattern", "steps"],
+        },
+    },
+    {
+        "name": "infinitydb_reinforce",
+        "description": (
+            "Record whether a memory helped on a real task. success=true promotes it to "
+            "verified and bumps a procedure's success count; false demotes it to inferred, "
+            "which decays faster. Never rewrites the provenance hash."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "atom_id": {"type": "string"},
+                "success": {"type": "boolean"},
+                "user_id": {"type": "string"},
+            },
+            "required": ["atom_id", "success"],
+        },
+    },
+    {
+        "name": "infinitydb_link_atoms",
+        "description": (
+            "Record a typed edge between two memories: caused_by, part_of or "
+            "requires_skill. Neither atom is modified."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_atom_id": {"type": "string"},
+                "target_atom_id": {"type": "string"},
+                "relation": {
+                    "type": "string",
+                    "enum": ["caused_by", "part_of", "requires_skill"],
+                    "default": "caused_by",
+                },
+                "user_id": {"type": "string", "default": "default"},
+            },
+            "required": ["source_atom_id", "target_atom_id"],
+        },
+    },
+    {
+        "name": "infinitydb_as_of",
+        "description": (
+            "Point-in-time recall with both clocks: what was true at as_of, and what the "
+            "store had learned by recorded_before. Omit either to leave that clock open."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "user_id": {"type": "string", "default": "default"},
+                "as_of": {"type": "number", "description": "Unix event time."},
+                "recorded_before": {
+                    "type": "number",
+                    "description": "Unix transaction time: ignore what we learned later.",
+                },
+                "top_k": {"type": "integer", "default": 8},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "infinitydb_consolidate",
+        "description": (
+            "Run one deterministic consolidation pass now: fold duplicates, promote "
+            "repeated facts, cold-archive stale single mentions. Idempotent, no model call."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {"type": "string"},
+                "tau": {"type": "number", "default": 0.05, "description": "Retention floor."},
+            },
+        },
+    },
 ]
 
 
@@ -402,65 +501,280 @@ def handle_call_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     if name == "stats":
         return _text(db.stats())
 
+    if name == "infinitydb_add_procedure":
+        atom_id = db.add_procedure(
+            str(arguments.get("trigger_pattern", "")),
+            [str(step) for step in arguments.get("steps") or []],
+            user_id=str(arguments.get("user_id") or "default"),
+        )
+        return _text({"status": "ok", "atom_id": atom_id})
+
+    if name == "infinitydb_reinforce":
+        outcome = db.reinforce(
+            str(arguments.get("atom_id", "")),
+            bool(arguments.get("success")),
+            user_id=arguments.get("user_id") or None,
+        )
+        return _text(outcome)
+
+    if name == "infinitydb_link_atoms":
+        edge_id = db.link_facts(
+            str(arguments.get("source_atom_id", "")),
+            str(arguments.get("target_atom_id", "")),
+            str(arguments.get("relation") or "caused_by"),
+            user_id=str(arguments.get("user_id") or "default"),
+        )
+        return _text({"status": "ok", "edge_id": edge_id})
+
+    if name == "infinitydb_as_of":
+        result = db.recall(
+            str(arguments.get("query", "")),
+            n=int(arguments.get("top_k", 8)),
+            user_id=str(arguments.get("user_id") or "default"),
+            as_of=arguments.get("as_of"),
+            recorded_before=arguments.get("recorded_before"),
+            reinforce=False,
+        )
+        return _text(
+            {
+                "memories": _render(result["results"]),
+                "count": len(result["results"]),
+            }
+        )
+
+    if name == "infinitydb_consolidate":
+        report = db.consolidate(
+            user_id=arguments.get("user_id") or None,
+            tau=float(arguments.get("tau", 0.05)),
+        )
+        return _text(report)
+
     return {"isError": True, "content": [{"type": "text", "text": f"Unknown tool: {name}"}]}
 
 
-def run_server() -> None:
-    """Run standard stdio loop for MCP clients."""
+def handle_request(req: Dict[str, Any]) -> Dict[str, Any] | None:
+    """One JSON-RPC request to one response, or None for a notification.
+
+    Both transports share this so stdio and SSE cannot drift apart in what they
+    answer — the difference is the pipe, not the protocol.
+    """
+    req_id = req.get("id")
+    method = req.get("method")
+    params = req.get("params") or {}
+
+    if method and str(method).startswith("notifications/"):
+        return None
+    try:
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                },
+            }
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+        if method == "tools/call":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": handle_call_tool(
+                    str(params.get("name", "")), params.get("arguments") or {}
+                ),
+            }
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method '{method}' not found"},
+        }
+    except Exception as exc:  # a tool error must not kill the transport
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32603, "message": str(exc)},
+        }
+
+
+def run_stdio() -> None:
+    """Run the stdio loop for MCP clients that spawn a process."""
     while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        line = line.strip()
+        if not line:
+            continue
         try:
-            line = sys.stdin.readline()
-            if not line:
-                break
-            line = line.strip()
-            if not line:
-                continue
-
-            req = json.loads(line)
-            req_id = req.get("id")
-            method = req.get("method")
-            params = req.get("params", {})
-
-            if method == "initialize":
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                    },
-                }
-            elif method and method.startswith("notifications/"):
-                continue
-            elif method == "tools/list":
-                resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
-            elif method == "tools/call":
-                tool_res = handle_call_tool(
-                    params.get("name", ""), params.get("arguments", {})
-                )
-                resp = {"jsonrpc": "2.0", "id": req_id, "result": tool_res}
-            elif method == "ping":
-                resp = {"jsonrpc": "2.0", "id": req_id, "result": {}}
-            else:
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": -32601, "message": f"Method '{method}' not found"},
-                }
-
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-
-        except Exception as e:
-            err_resp = {
+            request = json.loads(line)
+        except json.JSONDecodeError as exc:
+            response = {
                 "jsonrpc": "2.0",
                 "id": None,
-                "error": {"code": -32603, "message": str(e)},
+                "error": {"code": -32700, "message": f"parse error: {exc}"},
             }
-            sys.stdout.write(json.dumps(err_resp) + "\n")
-            sys.stdout.flush()
+        else:
+            response = handle_request(request)
+        if response is None:
+            continue
+        sys.stdout.write(json.dumps(response) + "\n")
+        sys.stdout.flush()
+
+
+class _SseBroker:
+    """Open SSE streams, one queue each, so a POST can answer on its stream."""
+
+    def __init__(self) -> None:
+        self._queues: dict[str, "queue.Queue[str | None]"] = {}
+        self._lock = threading.Lock()
+        self._counter = 0
+
+    def open(self) -> tuple[str, "queue.Queue[str | None]"]:
+        with self._lock:
+            self._counter += 1
+            session_id = f"s{self._counter}-{os.urandom(4).hex()}"
+            stream: "queue.Queue[str | None]" = queue.Queue()
+            self._queues[session_id] = stream
+            return session_id, stream
+
+    def close(self, session_id: str) -> None:
+        with self._lock:
+            self._queues.pop(session_id, None)
+
+    def push(self, session_id: str, payload: str) -> bool:
+        with self._lock:
+            stream = self._queues.get(session_id)
+        if stream is None:
+            return False
+        stream.put(payload)
+        return True
+
+
+def _make_sse_handler(broker: _SseBroker, lock: threading.Lock) -> type:
+    """The MCP SSE transport: ``GET /sse`` streams, ``POST /messages`` answers.
+
+    This is the HTTP+SSE binding the MCP specification used before streamable
+    HTTP: the client opens the stream, receives an ``endpoint`` event naming a
+    session, and POSTs JSON-RPC to that session. Implemented on ``http.server``
+    so the zero-dependency promise survives an HTTP transport.
+    """
+
+    class SseHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args: Any) -> None:  # keep host logs readable
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802 - http.server naming
+            parsed = urlparse(self.path)
+            if parsed.path != "/sse":
+                self.send_error(404, "use /sse")
+                return
+            session_id, stream = broker.open()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                self.wfile.write(
+                    f"event: endpoint\ndata: /messages?session_id={session_id}\n\n".encode()
+                )
+                self.wfile.flush()
+                while True:
+                    try:
+                        message = stream.get(timeout=15)
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        continue
+                    if message is None:
+                        break
+                    self.wfile.write(f"event: message\ndata: {message}\n\n".encode())
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                broker.close(session_id)
+
+        def do_POST(self) -> None:  # noqa: N802 - http.server naming
+            parsed = urlparse(self.path)
+            if parsed.path != "/messages":
+                self.send_error(404, "use /messages")
+                return
+            session_id = (parse_qs(parsed.query).get("session_id") or [""])[0]
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                request = json.loads(body)
+            except json.JSONDecodeError as exc:
+                self.send_error(400, f"bad JSON: {exc}")
+                return
+            with lock:
+                response = handle_request(request)
+            if response is not None:
+                broker.push(session_id, json.dumps(response))
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return SseHandler
+
+
+def run_sse(host: str = "127.0.0.1", port: int = 8765) -> None:
+    """Serve MCP over HTTP+SSE until interrupted."""
+    broker = _SseBroker()
+    lock = threading.Lock()
+    httpd = ThreadingHTTPServer((host, int(port)), _make_sse_handler(broker, lock))
+    httpd.daemon_threads = True
+    print(
+        f"InfinityDB MCP (SSE) on http://{host}:{int(port)}/sse  db={DB_PATH}",
+        file=sys.stderr,
+        flush=True,
+    )
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Console entry point: ``infinitydb-mcp [--transport stdio|sse] …``."""
+    global DB_PATH, db
+    parser = argparse.ArgumentParser(
+        prog="infinitydb-mcp",
+        description="InfinityDB MCP server (stdio by default, or HTTP+SSE).",
+    )
+    parser.add_argument("--transport", choices=("stdio", "sse"), default="stdio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="Memory database path (default: $INFINITYDB_PATH or ~/.infinitydb/memory.db).",
+    )
+    args = parser.parse_args(argv)
+    if args.db:
+        DB_PATH = args.db
+        db = open_db(args.db)
+    if args.transport == "sse":
+        run_sse(args.host, args.port)
+        return 0
+    run_stdio()
+    return 0
+
+
+def run_server() -> None:
+    """Backwards-compatible stdio entry point."""
+    run_stdio()
 
 
 if __name__ == "__main__":
-    run_server()
+    raise SystemExit(main())
