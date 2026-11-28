@@ -222,6 +222,11 @@ class SqliteEngineStore:
                   WHERE r.old_atom_id = w.atom_id
                     AND (? IS NULL OR r.created_at <= ?)
               )
+              AND NOT EXISTS (
+                  SELECT 1 FROM l1_consolidation c
+                  WHERE c.atom_id = w.atom_id
+                    AND (c.canonical_id <> c.atom_id OR c.archived = 1)
+              )
         """
         params: list[Any] = [match_query, as_of, as_of, as_of, as_of]
         if user_id:
@@ -293,7 +298,10 @@ class SqliteEngineStore:
                 "w.turn_text, w.window_text, w.ts, a.category, a.source_id, "
                 "a.importance, a.access_count FROM l1_turn_windows w "
                 "JOIN l1_atoms a ON a.id = w.atom_id "
-                "WHERE w.rowid IN (" + placeholders + ")" + clause,
+                "WHERE w.rowid IN (" + placeholders + ")" + clause
+                + " AND NOT EXISTS (SELECT 1 FROM l1_consolidation c "
+                  "WHERE c.atom_id = a.id "
+                  "AND (c.canonical_id <> c.atom_id OR c.archived = 1))",
                 [*ids, *params],
             ).fetchall()
         )
@@ -321,6 +329,11 @@ class SqliteEngineStore:
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = a.id
                     AND (? IS NULL OR r.created_at <= ?)
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM l1_consolidation c
+                  WHERE c.atom_id = a.id
+                    AND (c.canonical_id <> c.atom_id OR c.archived = 1)
               )
         """
         params: list[Any] = [match_query, as_of, as_of, as_of, as_of]
@@ -355,6 +368,11 @@ class SqliteEngineStore:
                   SELECT 1 FROM l1_atom_relations r
                   WHERE r.old_atom_id = a.id
                     AND (? IS NULL OR r.created_at <= ?)
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM l1_consolidation c
+                  WHERE c.atom_id = a.id
+                    AND (c.canonical_id <> c.atom_id OR c.archived = 1)
               )
         """
         params: list[Any] = [*categories, as_of, as_of, as_of, as_of]

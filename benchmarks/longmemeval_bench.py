@@ -122,7 +122,13 @@ def build_token_counter(encoding_name: str = "cl100k_base") -> tuple[Callable[[s
         import tiktoken
 
         encoding = tiktoken.get_encoding(encoding_name)
-        return (lambda text: len(encoding.encode(text or ""))), f"tiktoken:{encoding_name}"
+        # Haystack text can contain a literal special-token string (one
+        # LongMemEval turn does). Encoding it as ordinary text is the correct
+        # reading: it is corpus content, not a control token, and refusing to
+        # tokenise it aborts the run.
+        return (
+            lambda text: len(encoding.encode(text or "", disallowed_special=()))
+        ), f"tiktoken:{encoding_name}"
     except Exception:  # pragma: no cover - depends on the optional install
         return (lambda text: len((text or "").split())), "whitespace_fallback"
 

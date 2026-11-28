@@ -1,0 +1,23 @@
+{
+  "benchmark": "warm-cache",
+  "environment": {
+    "python": "3.12.3",
+    "platform": "Linux-6.1.102-x86_64-with-glibc2.39"
+  },
+  "workload": {
+    "turns": 400,
+    "queries": 200,
+    "top_k": 10,
+    "budget_tokens": 600
+  },
+  "cold": {
+    "p50_ms": 5.557,
+    "p95_ms": 6.344
+  },
+  "warm": {
+    "p50_ms": 4.842,
+    "p95_ms": 6.711
+  },
+  "speedup_p50": 1.15,
+  "identical_results": true
+}

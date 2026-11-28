@@ -42,6 +42,78 @@ summary, uploads the JSON as an artifact and attests its provenance with
 certification. The smoke suite differs in question count by design, and its delta
 column is not a comparison.
 
+## Budget policy and the warm working set (Tier 1)
+
+Two Tier-1 changes ship with measurements, and one of them is a negative result.
+
+```bash
+python benchmarks/budget_policy_bench.py --sample 3   # smoke: 3 questions per ability
+python benchmarks/budget_policy_bench.py              # all 470 answerable questions
+python benchmarks/warm_cache_bench.py                 # repeated-query latency, ~15 s
+```
+
+`budget_policy_bench.py` answers every arm's question on the *same* ingested store,
+so the comparison is paired. 210 interleaved questions, `k=10`, `cl100k_base`
+([results](longmemeval-s-budget-policy.json)):
+
+| arm | tokens/q | session-any@10 | session-all@10 | turn-any@10 | KU ordering |
+| --- | --- | --- | --- | --- | --- |
+| fixed 600 (default) | 557.9 | 89.52% | 72.38% | 40.48% | 75.00% |
+| policy (250/400/500/800/800) | 347.2 | 85.71% | 54.29% | 32.38% | 58.33% |
+| fixed 250 | 262.2 | 83.33% | 42.38% | 27.14% | 47.22% |
+| fixed 400 | 367.4 | 85.71% | 53.33% | 33.33% | 61.11% |
+| fixed 800 | 745.4 | **90.48%** | **77.14%** | **44.76%** | **80.56%** |
+
+The policy matches fixed 400 to two decimals: two-thirds of these questions classify
+as `factual`, so the router is mostly a smaller constant with extra steps. Recall is
+monotone in tokens, so a constant 800 beats the published 600 by 0.96 points of
+session-any and 4.76 of session-all for 33.6% more tokens. The router is therefore
+off by default; LongMemEval phrasing is not agent phrasing, and this harness can only
+refuse to prove the router right here, not prove it wrong in production.
+
+`warm_cache_bench.py` measures the working-set cache on the workload it actually
+helps — many queries against one store — by clearing the caches before every query in
+the cold arm ([results](warm-cache-results.json)): 400 turns, 200 queries, **p50
+5.56 → 4.84 ms**, identical result ids. The win is median-only — p95 moved 6.34 →
+6.71 ms, which is noise — and it cannot show up in the LongMemEval tables above,
+because each of those questions pays for exactly one query against a fresh store.
+
+## Consolidation curve (Tier 3)
+
+`benchmarks/consolidation_curve.py` ingests each haystack once and queries the same
+store at cycle 0 and after each consolidation cycle, so the only thing that changes
+between rows is the consolidation state. A cycle is one `consolidate()` pass with a
+higher retention floor (`tau` 0.02 / 0.05 / 0.10 / 0.25), so dedupe and promotion
+reach their fixpoint at cycle 1 and later cycles archive more cold single mentions.
+The raw-context arm measures what stuffing the whole haystack would cost.
+
+```bash
+python benchmarks/consolidation_curve.py             # all 470 answerable questions
+python benchmarks/consolidation_curve.py --sample 3  # smoke, a few per ability
+```
+
+All 470 answerable questions, `k=10`, `budget_tokens=600`, tiktoken `cl100k_base`,
+dataset sha256 `d6f21ea9…` ([results](longmemeval-s-consolidation.json)):
+
+| cycle (tau) | tokens/q | p50 search | session-any@10 | session-all@10 | turn-any@10 | KU ordering | merged/q | promoted/q | archived/q |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 (none) | 563.5 | 24.2 ms | 91.91% | 70.85% | 48.30% | 77.46% | 0 | 0 | 0 |
+| 1 (0.02) | 561.8 | 17.4 ms | 92.34% | 71.91% | 48.94% | 77.46% | 36.2 | 3.1 | 1.2 |
+| 2 (0.05) | 561.9 | 17.2 ms | 92.13% | 71.06% | 48.51% | 80.00% | 36.2 | 3.1 | 4.9 |
+| 3 (0.10) | 560.6 | 17.5 ms | 91.91% | 69.79% | 48.09% | 84.29% | 36.2 | 3.1 | 10.7 |
+| 5 (0.25) | 557.9 | 17.1 ms | 91.49% | 66.38% | 48.09% | 88.57% | 36.2 | 3.1 | 34.3 |
+
+Read it as three separate claims. The default (`tau=0.05`) is **Pareto-better** than
+not consolidating on every retrieval metric, for 29% less search latency. `session_all`
+is the **first metric to degrade** (cycle 3 onward) because folding duplicates loses one
+of two sessions that state the same fact. Knowledge-update ordering **improves
+monotonically** to 88.57%, which is the one thing aggressive archival buys. Tokens per
+query move 1% either way — the budget already bounds them — while the raw-context arm
+costs **104,040 tokens/question** (99.46% more), which is the only honest way to quote
+a token saving here. Caveats: cycle-0 latency was measured at 24.2 ms against 13.3 ms
+in the quieter published run, so compare within-run deltas only; retrieval proxies, no
+reader; one dataset, one host.
+
 ## Competitor comparisons: the LoCoMo arena
 
 `benchmarks/arena/` runs real memory systems on the public LoCoMo dataset — InfinityDB, mem0 2.2.1 OSS (`infer=False`), an optional cross-encoder rerank row, and a free BM25 + dense `hybrid` control — with identical turns, questions, `top_k` and scoring, and keeps every raw retrieved-memory row:

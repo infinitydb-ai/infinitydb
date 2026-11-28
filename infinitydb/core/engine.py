@@ -21,7 +21,18 @@ import re
 from array import array
 from collections import Counter
 
+from infinitydb.core.budget import classify_query
 from infinitydb.core.confidence import compute_corpus_idf, score_candidates_confidence
+from infinitydb.core.consolidation import (
+    DEFAULT_MIN_EVIDENCE,
+    DEFAULT_MIN_SESSIONS,
+    DEFAULT_TAU,
+    consolidation_key,
+    decay_value,
+    is_archival_candidate,
+)
+from infinitydb.core.consolidation import stability_days as consolidation_stability_days
+from infinitydb.core.layout import build_context, order_by_zone
 from infinitydb.storage.engine import open_engine_store
 
 
@@ -324,6 +335,20 @@ class InfinityDB:
         self._confidence_corpus_cache: (
             tuple[tuple[Any, ...], tuple[dict[str, float], int]] | None
         ) = None
+        # Atom ids promoted to semantic stability by ``consolidate()``, keyed by
+        # the user scope they were read for. Cleared whenever atoms or
+        # consolidation state change, so a promotion is never served stale.
+        self._semantic_cache: tuple[Any, set[str]] | None = None
+        # Warm working set: the query-independent statistics BM25 needs, kept
+        # per scope so a second query against an unchanged store pays no SQL for
+        # corpus size, average length or per-term document frequency. Every
+        # write clears them; a concurrent writer on another connection can make
+        # them briefly stale, which shifts an IDF constant rather than a result
+        # set.
+        self._window_stats_cache: dict[tuple[Any, ...], tuple[int, float]] = {}
+        self._window_df_cache: dict[tuple[Any, ...], int] = {}
+        self._atom_stats_cache: tuple[int, float] | None = None
+        self._atom_df_cache: dict[str, int] = {}
 
         self._init_schema()
 
@@ -537,6 +562,44 @@ class InfinityDB:
                 char_end INTEGER,
                 ts REAL NOT NULL
             );
+
+            -- Tier 3 consolidation state. One row per atom a consolidation
+            -- pass has touched: ``canonical_id = atom_id`` for a canonical
+            -- atom, and a different id for a duplicate folded into it.
+            -- Recall excludes a row when it is a folded duplicate or archived.
+            -- Nothing here mutates ``l1_atoms`` or ``l6_proof``: the atom and
+            -- its provenance record stay byte-identical, which is what keeps
+            -- ``get_proof()`` verifying after consolidation.
+            CREATE TABLE IF NOT EXISTS l1_consolidation (
+                atom_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                canonical_id TEXT NOT NULL,
+                evidence_count INTEGER NOT NULL DEFAULT 1,
+                session_count INTEGER NOT NULL DEFAULT 1,
+                valid_from REAL NOT NULL DEFAULT 0,
+                valid_to REAL NOT NULL DEFAULT 0,
+                semantic INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_consolidation_user
+                ON l1_consolidation(user_id, semantic, archived);
+            CREATE INDEX IF NOT EXISTS idx_l1_consolidation_canonical
+                ON l1_consolidation(canonical_id);
+
+            -- Merged L0 provenance: every evidence pointer that supports a
+            -- canonical atom, including the canonical's own. The raw log rows
+            -- and the per-atom L6 chains are untouched; this table only records
+            -- which of them said the same thing.
+            CREATE TABLE IF NOT EXISTS l1_consolidation_evidence (
+                atom_id TEXT NOT NULL,
+                source_atom_id TEXT NOT NULL,
+                source_log_id TEXT NOT NULL,
+                ts REAL NOT NULL,
+                PRIMARY KEY (atom_id, source_atom_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_consolidation_evidence_log
+                ON l1_consolidation_evidence(source_log_id);
             """
         )
         # Migrate existing L4 policy tables without changing legacy global policies.
@@ -680,7 +743,11 @@ class InfinityDB:
 
     def _document_frequency(self, term: str) -> int:
         """Number of indexed atoms containing ``term`` (for IDF weighting)."""
-        return self._store.atom_document_frequency(term)
+        cached = self._atom_df_cache.get(term)
+        if cached is None:
+            cached = self._store.atom_document_frequency(term)
+            self._atom_df_cache[term] = cached
+        return cached
 
     def _average_fact_tokens(self) -> float:
         return self._store.atom_corpus_stats()[1]
@@ -691,9 +758,11 @@ class InfinityDB:
         BM25 needs both, and they were being fetched as two separate queries on
         every recall. One statement returns the pair; the values are used only
         for normalisation, so a concurrent writer can only shift the constant
-        slightly within a single ranking, exactly as the two-query form could.
+        slightly within a single ranking,         exactly as the two-query form could.
         """
-        return self._store.atom_corpus_stats()
+        if self._atom_stats_cache is None:
+            self._atom_stats_cache = self._store.atom_corpus_stats()
+        return self._atom_stats_cache
 
     def put(self, key: str, content: str) -> Memory:
         """Atomically persist a legacy key-value item and its L0-L6 record."""
@@ -819,6 +888,15 @@ class InfinityDB:
             raise ValueError("importance must be between 0 and 1")
         if extractor is not None and not callable(extractor):
             raise TypeError("extractor must be a callable or None")
+
+        # New evidence can change what is promotable, so the promoted-atom set
+        # is re-read on the next recall rather than served from cache, and the
+        # warm statistics are stale the moment a row is written.
+        self._semantic_cache = None
+        self._window_stats_cache.clear()
+        self._window_df_cache.clear()
+        self._atom_stats_cache = None
+        self._atom_df_cache.clear()
 
         if ts is None:
             # Keep successive event times strictly increasing even when the OS
@@ -1522,10 +1600,20 @@ class InfinityDB:
         # still divides by the global document count ranks as if the whole store
         # competed for the slot, which is exactly the contamination scoping is
         # meant to remove.
-        total_docs, avg_tokens = self._store.window_corpus_stats(user_id, session_id)
+        stats_key = (user_id, session_id)
+        warm_stats = self._window_stats_cache.get(stats_key)
+        if warm_stats is None:
+            warm_stats = self._store.window_corpus_stats(user_id, session_id)
+            self._window_stats_cache[stats_key] = warm_stats
+        total_docs, avg_tokens = warm_stats
 
         def document_frequency(term: str) -> int:
-            return self._store.window_document_frequency(term, user_id, session_id)
+            key = (user_id, session_id, term)
+            cached = self._window_df_cache.get(key)
+            if cached is None:
+                cached = self._store.window_document_frequency(term, user_id, session_id)
+                self._window_df_cache[key] = cached
+            return cached
 
         idf: dict[str, float] = {}
         for term in {self._stem(t) for t in q_terms}:
@@ -1784,6 +1872,9 @@ class InfinityDB:
 
         if not q_terms:
             return []
+        # Atoms promoted by ``consolidate()`` decay more slowly. The set is empty
+        # until a consolidation pass runs, so the default path is untouched.
+        semantic_ids = self._semantic_atom_ids(user_id)
         # FTS5 narrows candidates before Python applies importance and time-decay.
         # Quote each token so user input cannot inject FTS operators.
         scored_results = []
@@ -1873,8 +1964,10 @@ class InfinityDB:
                 # floor keeps long-horizon facts retrievable instead of decaying
                 # to zero after a few months.
                 delta_days = (now - row["ts"]) / 86400.0
-                stability_days = 30.0 * (
-                    1.0 + row["importance"] * 2.0 + math.log1p(row["access_count"])
+                stability_days = consolidation_stability_days(
+                    row["importance"],
+                    row["access_count"],
+                    semantic=row["id"] in semantic_ids,
                 )
                 retention_decay = 0.5 + 0.5 * math.exp(-delta_days / max(stability_days, 1.0))
                 total_score = (term_score + row["importance"] * 0.6) * retention_decay
@@ -1884,6 +1977,7 @@ class InfinityDB:
                         "id": row["id"],
                         "fact": fact,
                         "category": row["category"],
+                        "semantic": row["id"] in semantic_ids,
                         "source_id": row["source_id"],
                         "score": round(total_score, 4),
                         "retention": round(retention_decay, 3),
@@ -2055,6 +2149,8 @@ class InfinityDB:
         min_score: float | None = None,
         abstain_on_low_confidence: bool = False,
         rerank_calibration: tuple[float, float] = (-1.5, 2.0),
+        budget_policy: bool = False,
+        layout: str = "ranked",
     ) -> dict[str, Any]:
         """Hybrid memory recall combining BM25 keyword matching, causal links,
 
@@ -2119,6 +2215,19 @@ class InfinityDB:
         ``index_dense(embedder, "minilm")``. Lexical and dense rankings are fused
         with reciprocal rank fusion, so a paraphrase the query never mentions can
         still surface. Off by default; the core ships no model.
+        ``budget_policy=True`` replaces the caller's fixed budget with a
+        deterministic per-question envelope (``infinitydb.core.budget``): a
+        phrase-classified query class picks factual 250 / preference 400 /
+        temporal 500 / multi_session 800 / procedural 800 tokens. Pass it
+        *instead of* ``budget_tokens``; the chosen class and budget come back in
+        ``budget``.
+
+        ``layout="zones"`` emits the same memories in the three-zone order that
+        keeps a prompt-cache prefix stable (``infinitydb.core.layout``), adds
+        ``context`` (the assembled string), ``zones`` and ``zone_prefix_hash``.
+        The default ``"ranked"`` order is unchanged, and only ``"zones"``
+        reorders results, so a caller who wants rank keeps it.
+
         Recall latency depends on the database size, hardware, and workload.
         """
         if not isinstance(query, str):
@@ -2176,6 +2285,14 @@ class InfinityDB:
             raise ValueError(
                 "rerank_calibration must be a (shift, temperature) pair with temperature > 0"
             )
+        if not isinstance(budget_policy, bool):
+            raise TypeError("budget_policy must be a boolean")
+        if budget_policy and budget_tokens is not None:
+            raise ValueError(
+                "pass either budget_tokens or budget_policy=True, not both"
+            )
+        if layout not in ("ranked", "zones"):
+            raise ValueError("layout must be 'ranked' or 'zones'")
         if dense is not None:
             if not (isinstance(dense, (tuple, list)) and len(dense) == 3):
                 raise TypeError("dense must be a (embedder, model, weight) tuple or None")
@@ -2227,6 +2344,14 @@ class InfinityDB:
                              for atom, weight in self.learned_atom_weights(user_id=user_id).items()}
         # Decay is measured against as_of when given, else an explicit ``now``, else wall-clock.
         now = as_of if as_of is not None else (now if now is not None else time.time())
+
+        # Deterministic budget policy: classify the question, then let the
+        # packer spend that class's envelope. Off by default so no existing
+        # caller's token count moves.
+        decision = None
+        if budget_policy:
+            decision = classify_query(query)
+            budget_tokens = decision.budget_tokens
 
         # Dialogue turns are retrieved through their neighbour window (a
         # follow-up turn often only makes sense beside the turn before it);
@@ -2323,6 +2448,15 @@ class InfinityDB:
             item.pop("_raw", None)
             item.pop("_ce", None)
 
+        # Optional three-zone emission. This is a different objective from
+        # ranking: the prefix has to stay byte-stable, so the order is by
+        # (zone, category, event time, id) and the assembled text is returned
+        # with a hash over the two stable zones.
+        context = None
+        if layout == "zones" and top_k:
+            context = build_context(top_k)
+            top_k = order_by_zone(top_k)
+
         # Reinforce only the memories actually returned to the caller.
         top_ids = [item["id"] for item in top_k]
         if top_ids and reinforce:
@@ -2379,6 +2513,16 @@ class InfinityDB:
             "confidence_threshold": confidence_meta["confidence_threshold"],
             "causal_graph": causal_insights,
             "policies": relevant_policies,
+            "budget": None
+            if decision is None
+            else {
+                "query_class": decision.query_class,
+                "budget_tokens": decision.budget_tokens,
+                "matched": list(decision.matched),
+            },
+            "context": None if context is None else context["text"],
+            "zones": None if context is None else context["zones"],
+            "zone_prefix_hash": None if context is None else context["prefix_hash"],
             "latency_ms": round(elapsed_ms, 2),
             # Token savings depend on the caller's prompt construction and tokenizer;
             # the engine cannot truthfully report a universal percentage.
@@ -2441,6 +2585,332 @@ class InfinityDB:
             "char_range": [row["char_start"], row["char_end"]],
             "verified": verified,
             "timestamp": row["ts"],
+        }
+
+    # ------------------------------------------------------------------
+    # Tier 3: deterministic consolidation, promotion and cold archival
+    # ------------------------------------------------------------------
+    def _semantic_atom_ids(self, user_id: str | None) -> set[str]:
+        """Atom ids promoted to semantic stability in this scope."""
+        if self._store.backend_name != "sqlite":
+            # Consolidation is implemented on the SQLite engine path, so a
+            # Postgres store has no promotion state to read and no table to ask.
+            return set()
+        cached = self._semantic_cache
+        if cached is not None and cached[0] == user_id:
+            return cached[1]
+        sql = (
+            "SELECT atom_id FROM l1_consolidation "
+            "WHERE canonical_id = atom_id AND semantic = 1"
+        )
+        params: list[Any] = []
+        if user_id:
+            sql += " AND user_id = ?"
+            params.append(user_id)
+        ids = {row[0] for row in self.conn.execute(sql, params).fetchall()}
+        self._semantic_cache = (user_id, ids)
+        return ids
+
+    def consolidate(
+        self,
+        user_id: str | None = None,
+        *,
+        min_evidence: int = DEFAULT_MIN_EVIDENCE,
+        min_sessions: int = DEFAULT_MIN_SESSIONS,
+        archive: bool = True,
+        tau: float = DEFAULT_TAU,
+        now: float | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """One deterministic consolidation pass over the active L1 atoms.
+
+        Four things happen, in this order, with no model and no network call:
+
+        1. **Dedupe and evidence counting.** Active atoms are grouped by
+           normalised ``(user, subject, predicate, object)`` — or, when the
+           atom has no typed edge, by ``(user, category, normalised fact)``.
+           Each group keeps one canonical atom (the earliest evidence) and the
+           rest are folded into it. The canonical atom's ``evidence_count``,
+           ``session_count`` and ``[valid_from, valid_to]`` bounds are recorded
+           in ``l1_consolidation``, and every contributing L0 pointer is kept in
+           ``l1_consolidation_evidence``.
+
+        2. **Semantic promotion.** A group with at least ``min_evidence``
+           mentions across at least ``min_sessions`` distinct sessions is
+           marked semantic, which multiplies its L5 stability by
+           :data:`SEMANTIC_STABILITY_MULTIPLIER` in ``recall``. A group that
+           touches a supersession edge is never promoted: a fact that was
+           replaced has evidence of *change*, not of stability.
+
+        3. **Cold archival.** A single-mention, unpromoted atom whose Ebbinghaus
+           decay has fallen below ``tau`` is excluded from recall's candidate
+           scans. The atom row, its window and its proof chain stay in place, so
+           ``get_proof()`` still verifies and ``as_of`` history is intact —
+           archival is a visibility decision, not a delete.
+
+        4. **Rebuild.** The pass deletes and recomputes this scope's
+           consolidation state, so it is idempotent: a second pass over
+           unchanged atoms writes the same rows. A later pass with a *lower*
+           ``tau`` un-archives what a higher ``tau`` archived — the caller's
+           schedule decides whether archival is monotone.
+
+        ``dry_run=True`` computes and returns the same statistics without
+        writing anything.
+        """
+        started = time.perf_counter()
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "consolidate() is implemented on the SQLite engine path; the "
+                "Postgres engine store does not carry consolidation tables yet"
+            )
+        for name, value in (("min_evidence", min_evidence), ("min_sessions", min_sessions)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if isinstance(tau, bool) or not isinstance(tau, (int, float)):
+            raise TypeError("tau must be a number")
+        if not math.isfinite(float(tau)) or not 0.0 <= float(tau) <= 1.0:
+            raise ValueError("tau must be between 0 and 1")
+        if not isinstance(archive, bool) or not isinstance(dry_run, bool):
+            raise TypeError("archive and dry_run must be booleans")
+        if user_id is not None and (not isinstance(user_id, str) or not user_id.strip()):
+            raise ValueError("user_id must be a non-empty string or None")
+        if now is not None and (
+            isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now))
+        ):
+            raise ValueError("now must be a finite Unix timestamp or None")
+        moment = float(now) if now is not None else time.time()
+
+        atom_sql = """
+            SELECT a.id, a.user_id, a.fact, a.category, a.importance,
+                   a.access_count, a.ts, a.source_id, l.session_id
+            FROM l1_atoms a
+            LEFT JOIN l0_logs l ON l.id = a.source_id
+            WHERE 1 = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM l1_atom_relations r WHERE r.old_atom_id = a.id
+              )
+        """
+        edge_sql = (
+            "SELECT atom_id, subject, predicate, object FROM l1_entity_edges"
+        )
+        params: list[Any] = []
+        if user_id is not None:
+            atom_sql += " AND a.user_id = ?"
+            edge_sql += " WHERE user_id = ?"
+            params.append(user_id)
+        atom_sql += " ORDER BY a.ts ASC, a.id ASC"
+        edge_sql += " ORDER BY ts ASC, id ASC"
+        atoms = self.conn.execute(atom_sql, params).fetchall()
+        # First edge per atom wins; an atom can assert several relations, and the
+        # earliest is the one that identifies what it was stored for.
+        edges: dict[str, tuple[str, str, str]] = {}
+        for row in self.conn.execute(edge_sql, params).fetchall():
+            edges.setdefault(row["atom_id"], (row["subject"], row["predicate"], row["object"]))
+
+        # Atoms that were ever superseded (either side of the edge) are evidence
+        # of change, so they are neither merged nor promoted.
+        superseded: set[str] = set()
+        relation_sql = "SELECT old_atom_id, new_atom_id FROM l1_atom_relations"
+        for row in self.conn.execute(relation_sql).fetchall():
+            superseded.add(row["old_atom_id"])
+            superseded.add(row["new_atom_id"])
+
+        groups: dict[tuple[str, ...], list[Any]] = {}
+        for row in atoms:
+            edge = edges.get(row["id"])
+            key = consolidation_key(
+                user_id=row["user_id"],
+                category=row["category"],
+                fact=row["fact"],
+                subject=edge[0] if edge else None,
+                predicate=edge[1] if edge else None,
+                object_val=edge[2] if edge else None,
+            )
+            groups.setdefault(key, []).append(row)
+
+        canonical_rows: list[tuple[Any, ...]] = []
+        folded_rows: list[tuple[Any, ...]] = []
+        evidence_rows: list[tuple[Any, ...]] = []
+        promoted = archived = merged = 0
+        for key in sorted(groups):
+            members = groups[key]
+            canonical = members[0]  # atoms are ordered by (ts, id): earliest wins
+            sessions = {
+                str(row["session_id"]) for row in members if row["session_id"]
+            }
+            evidence_count = len(members)
+            session_count = max(1, len(sessions))
+            valid_from = min(float(row["ts"]) for row in members)
+            valid_to = max(float(row["ts"]) for row in members)
+            semantic = (
+                evidence_count >= min_evidence
+                and session_count >= min_sessions
+                and not any(row["id"] in superseded for row in members)
+            )
+            decay = decay_value(
+                moment - float(canonical["ts"]),
+                consolidation_stability_days(
+                    canonical["importance"],
+                    canonical["access_count"],
+                    semantic=semantic,
+                ),
+            )
+            cold = archive and is_archival_candidate(
+                evidence_count=evidence_count,
+                semantic=semantic,
+                decay=decay,
+                tau=tau,
+            )
+            promoted += int(semantic)
+            archived += int(cold)
+            merged += evidence_count - 1
+            canonical_rows.append(
+                (
+                    canonical["id"],
+                    canonical["user_id"],
+                    canonical["id"],
+                    evidence_count,
+                    session_count,
+                    valid_from,
+                    valid_to,
+                    int(semantic),
+                    int(cold),
+                    moment,
+                )
+            )
+            for member in members:
+                evidence_rows.append(
+                    (
+                        canonical["id"],
+                        member["id"],
+                        member["source_id"],
+                        float(member["ts"]),
+                    )
+                )
+                if member["id"] == canonical["id"]:
+                    continue
+                folded_rows.append(
+                    (
+                        member["id"],
+                        member["user_id"],
+                        canonical["id"],
+                        1,
+                        1,
+                        float(member["ts"]),
+                        float(member["ts"]),
+                        0,
+                        0,
+                        moment,
+                    )
+                )
+
+        if not dry_run:
+            with self.conn:
+                if user_id is None:
+                    self.conn.execute("DELETE FROM l1_consolidation")
+                    self.conn.execute("DELETE FROM l1_consolidation_evidence")
+                else:
+                    self.conn.execute(
+                        "DELETE FROM l1_consolidation WHERE user_id = ?", (user_id,)
+                    )
+                    self.conn.execute(
+                        "DELETE FROM l1_consolidation_evidence WHERE source_atom_id IN "
+                        "(SELECT id FROM l1_atoms WHERE user_id = ?)",
+                        (user_id,),
+                    )
+                self.conn.executemany(
+                    """INSERT INTO l1_consolidation
+                       (atom_id, user_id, canonical_id, evidence_count, session_count,
+                        valid_from, valid_to, semantic, archived, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    canonical_rows + folded_rows,
+                )
+                self.conn.executemany(
+                    """INSERT INTO l1_consolidation_evidence
+                       (atom_id, source_atom_id, source_log_id, ts)
+                       VALUES (?, ?, ?, ?)""",
+                    evidence_rows,
+                )
+            self._semantic_cache = None
+            self._confidence_corpus_cache = None
+            self._window_stats_cache.clear()
+            self._window_df_cache.clear()
+            self._atom_stats_cache = None
+            self._atom_df_cache.clear()
+
+        return {
+            "user_id": user_id,
+            "active_atoms": len(atoms),
+            "groups": len(groups),
+            "canonical_atoms": len(canonical_rows),
+            "atoms_merged": merged,
+            "promoted": promoted,
+            "archived": archived,
+            "evidence_pointers": len(evidence_rows),
+            "tau": float(tau),
+            "min_evidence": min_evidence,
+            "min_sessions": min_sessions,
+            "now": moment,
+            "dry_run": dry_run,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        }
+
+    def consolidation_provenance(
+        self, canonical_id: str, user_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Merged evidence for one canonical atom, with each proof re-verified.
+
+        Returning ``proof_verified`` per source atom is the point: consolidation
+        must be able to widen an atom's evidence without weakening the claim
+        that every contributing fact is still traceable to the raw log it came
+        from.
+        """
+        if not isinstance(canonical_id, str) or not canonical_id.strip():
+            raise ValueError("canonical_id must be a non-empty string")
+        row = self.conn.execute(
+            """SELECT atom_id, user_id, canonical_id, evidence_count, session_count,
+                      valid_from, valid_to, semantic, archived, updated_at
+               FROM l1_consolidation WHERE atom_id = ?""",
+            (canonical_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if user_id is not None and row["user_id"] != user_id:
+            raise ValueError("atom does not belong to the supplied user_id")
+        evidence = []
+        for item in self.conn.execute(
+            """SELECT e.source_atom_id, e.source_log_id, e.ts, l.session_id
+               FROM l1_consolidation_evidence e
+               LEFT JOIN l0_logs l ON l.id = e.source_log_id
+               WHERE e.atom_id = ?
+               ORDER BY e.ts ASC, e.source_atom_id ASC""",
+            (canonical_id,),
+        ).fetchall():
+            proof = self.get_proof(item["source_atom_id"])
+            evidence.append(
+                {
+                    "source_atom_id": item["source_atom_id"],
+                    "source_log_id": item["source_log_id"],
+                    "session_id": item["session_id"],
+                    "ts": item["ts"],
+                    "proof_verified": bool(proof and proof["verified"]),
+                }
+            )
+        return {
+            "atom_id": row["atom_id"],
+            "user_id": row["user_id"],
+            "canonical_id": row["canonical_id"],
+            "evidence_count": row["evidence_count"],
+            "session_count": row["session_count"],
+            "valid_from": row["valid_from"],
+            "valid_to": row["valid_to"],
+            "semantic": bool(row["semantic"]),
+            "archived": bool(row["archived"]),
+            "updated_at": row["updated_at"],
+            "evidence": evidence,
+            "all_proofs_verified": bool(evidence) and all(
+                entry["proof_verified"] for entry in evidence
+            ),
         }
 
     @staticmethod
@@ -2828,10 +3298,27 @@ class InfinityDB:
         windows_count = self.conn.execute(
             "SELECT count(*) FROM l1_turn_windows"
         ).fetchone()[0]
+        # Consolidation is a SQLite-path feature; a Postgres store has no such
+        # tables, and reporting zeros is more honest than raising from stats().
+        if self._store.backend_name == "sqlite":
+            l1_consolidated = self.conn.execute(
+                "SELECT count(*) FROM l1_consolidation WHERE canonical_id <> atom_id"
+            ).fetchone()[0]
+            l1_promoted = self.conn.execute(
+                "SELECT count(*) FROM l1_consolidation WHERE semantic = 1"
+            ).fetchone()[0]
+            l1_archived = self.conn.execute(
+                "SELECT count(*) FROM l1_consolidation WHERE archived = 1"
+            ).fetchone()[0]
+        else:
+            l1_consolidated = l1_promoted = l1_archived = 0
         return {
             "l0_raw_logs": l0_count,
             "l1_atom_facts": l1_count,
             "l1_turn_windows": windows_count,
+            "l1_consolidated_duplicates": l1_consolidated,
+            "l1_promoted_semantic": l1_promoted,
+            "l1_archived_cold": l1_archived,
             "l2_causal_episodes": l2_count,
             "l3_personas": l3_count,
             "l4_policies": l4_count,

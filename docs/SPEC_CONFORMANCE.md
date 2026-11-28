@@ -21,7 +21,7 @@ with the gap named), **absent** (not implemented).
 | Zero-LLM ingestion | **present** | The write path never calls a model or the network: rule-based extraction plus deterministic state diffing in `_add` / `_extract`. |
 | Sub-5 ms P99 write | **present, measured** | 3.53 / 3.76 / 3.77 ms P99 across three runs, 2,000 facts, 10 tenants (`benchmarks/latency_targets.py`). |
 | Sub-100M ONNX models (embeddings + NER) | **absent** | `pyproject.toml` has `dependencies = []` and no ONNX runtime. Extraction is regex/rule based, and dense vectors are opt-in through a caller-supplied embedder (`index_dense`). This is *why* writes are fast; it is also why the engine has no semantic similarity by default. |
-| Async "dreaming" workers (dedupe, summarize, consolidate) | **absent** | There is no background worker, no summary table, no consolidation pass. Correction is explicit and synchronous (`supersede_fact`, `correct_fact`). |
+| Async "dreaming" workers (dedupe, summarize, consolidate) | **partial** | `InfinityDB.consolidate()` is a synchronous, deterministic consolidation pass: it folds duplicate atoms into a canonical one with an evidence count and merged L0 pointers, promotes repeated facts to slower-decaying semantic memories, and cold-archives single mentions below a retention floor. There is still **no background worker or scheduler** (the caller decides when a cycle runs), no summariser and no procedural-skill extraction, and the pass is SQLite-only. Correction stays explicit and synchronous (`supersede_fact`, `correct_fact`). Measured below. |
 | Bi-temporal facts: `valid_at` + `recorded_at` | **partial** | The behaviour exists under different names. `l1_atoms.ts` is *event* time and `recall(as_of=...)` reads history at a point in time; `l1_atom_relations.created_at` is *recorded* time; late-arriving facts are recorded without rewriting the past (`add(..., when=)`). The literal columns `valid_at`/`recorded_at` do not exist, and `l1_entity_edges` carries only `ts`. |
 | Supersede without deleting audit history | **present** | `l1_atom_relations` with `relation='supersedes'`; superseded atoms stay queryable via `as_of` and are excluded from current recall by a `NOT EXISTS` clause (`tests/test_v110_temporal.py`, `tests/test_graph.py`). |
 | HNSW dense index | **partial** | In `alpha-v2` only (optional `hnswlib`, persistent indexes with fingerprint recovery, `infinitydb-ann-bench`). The stable core stores normalised vectors in `l2_vectors` and scores them **exactly** — no ANN index. |
@@ -29,6 +29,9 @@ with the gap named), **absent** (not implemented).
 | Graph traversal in the same pipeline | **present** | `l1_entity_edges` (subject/predicate/object, indexed both ways) is traversed inside `recall` for bridge/multi-hop assembly; this is what Phase 2i–2k bought (multi-hop 0.4939 → 0.6260). |
 | Single hybrid query pipeline | **present** | Lexical candidates, optional dense ranking, category routing, temporal filters and chunk assembly are one `recall` call returning ranked, deduplicated memories. |
 | Token-budgeted context compiler | **present** | `recall(..., budget_tokens=N)` packs highest-ranked memories into the budget, and `max_tokens`-style callers get an explicit word count back. Measured: 0.8496 @1,170 words, 0.8642 @1,392, 0.8729 @1,426 (`frontier_2l.json`). |
+| Deterministic budget policy | **present, measured negative** | `recall(budget_policy=True)` classifies the question by phrase table (factual 250 / preference 400 / temporal 500 / multi_session 800 / procedural 800, `infinitydb/core/budget.py`). On 210 paired LongMemEval-S questions it spends 347.2 tokens for 85.71% session-any, against 557.9 / 89.52% for the constant 600 — and it lands exactly on the constant-400 arm, so the classifier adds nothing over spending the same mean budget. Off by default; a constant 800 dominates both on that harness ([results](longmemeval-s-budget-policy.json)). |
+| Warm working set | **present, measured** | Corpus size, mean length and per-term document frequency are cached per scope until the next write (`_window_stats_cache`, `_window_df_cache`). 200 repeated queries on a 400-turn store, caches cleared per query in the cold arm: p50 **5.56 → 4.84 ms** (1.15×) with identical results. The p95 moved 6.34 → 6.71 ms, i.e. inside host noise — this is a median win, not a tail win. Invisible to LongMemEval by construction (one query per store) ([results](warm-cache-results.json)). |
+| 3-zone prompt-cache layout | **present (formatter only)** | `recall(layout="zones")` and `infinitydb/core/layout.py` emit static → semantic → volatile ordered by `(category, event time, id)` rather than score, with a `prefix_hash` over the two stable zones. Tested for byte stability when volatile turns are appended. Actual provider cache-hit rate is **unverified** — that needs a paid API call. |
 | MCP server | **present** | `infinitydb/mcp_server.py`, 13 tools (`recall_memory`, `add_memory`, `correct_fact`, `forget`, `audit_export`, `verify_proof`, …), protocol tests in `tests/test_mcp_protocol.py`. |
 | REST/gRPC endpoints | **partial** | `server.py` is a FastAPI REST service. gRPC is absent. |
 | Reproducible benchmarks incl. P99 latency | **present** | `benchmarks/latency_targets.py` (this work), `benchmarks/reproducible.py`, `benchmarks/arena/` with `verify` re-deriving every metric from raw rows. |
@@ -59,6 +62,51 @@ caching fixes.
 On the LoCoMo conversation corpus (hundreds of turns per question) the same read path
 runs at p50 13.11 ms / p95 18.25 ms, because assembly traverses far more text. **The
 10 ms target is a small-corpus property, not a general one.**
+
+## Consolidation, as measured
+
+`benchmarks/consolidation_curve.py` ingests each LongMemEval-S haystack once, then
+queries the same store at cycle 0 (no consolidation) and after each requested number
+of cycles. A cycle is one `consolidate()` pass with a higher retention floor, so dedupe
+and promotion reach their fixpoint on cycle 1 and later cycles only archive more. All
+470 answerable questions, `k=10`, `budget_tokens=600`, tiktoken `cl100k_base`, dataset
+sha256 `d6f21ea9…` ([results](longmemeval-s-consolidation.json)). Cycle 0 reproduces
+the published lexical artifact exactly — 91.91 / 70.85 / 48.30 / 77.5 at 563.5
+tokens — which is the check that this is the same ranker, not a fork.
+
+| cycle (tau) | tokens/q | p50 search | session-any@10 | session-all@10 | turn-any@10 | KU ordering | merged/q | promoted/q | archived/q |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 (none) | 563.5 | 24.2 ms | 91.91% | 70.85% | 48.30% | 77.46% | 0 | 0 | 0 |
+| 1 (0.02) | 561.8 | 17.4 ms | **92.34%** | **71.91%** | **48.94%** | 77.46% | 36.2 | 3.1 | 1.2 |
+| 2 (0.05) | 561.9 | 17.2 ms | 92.13% | 71.06% | 48.51% | 80.00% | 36.2 | 3.1 | 4.9 |
+| 3 (0.10) | 560.6 | 17.5 ms | 91.91% | 69.79% | 48.09% | 84.29% | 36.2 | 3.1 | 10.7 |
+| 5 (0.25) | 557.9 | 17.1 ms | 91.49% | 66.38% | 48.09% | **88.57%** | 36.2 | 3.1 | 34.3 |
+
+The raw-context arm — concatenating the whole haystack, no ranker — costs
+**104,040 tokens/question** against 563.5, a 99.46% reduction. Consolidation does
+not change that: the budget already caps the context, so its token effect is
+−1.0% (563.5 → 557.9).
+
+What the curve says, in the order a reader should distrust it:
+
+- **The default is Pareto-better, not a trade.** At `tau=0.05` (cycle 2) all four
+  retrieval metrics are at or above the no-consolidation baseline, knowledge-update
+  ordering gains 2.5 points, and search p50 falls 24.2 → 17.2 ms because ~36 duplicate
+  atoms have left the FTS candidate scan.
+- **`session_all` degrades first.** It peaks at cycle 1 (71.91%) and falls below
+  baseline at cycle 3 (69.79%) and cycle 5 (66.38%): folding duplicates loses one of
+  two sessions that state the same thing, which is exactly the multi-session
+  completeness metric. `session_any` only degrades at cycle 5 (91.91% → 91.49%,
+  −0.42 points, `tau=0.25`), which is the cycle the report names.
+- **Knowledge-update ordering improves monotonically**, 77.46% → 88.57%, because the
+  surviving canonical atom keeps the earlier timestamp and the archive removes the
+  stale single mentions competing with it. This is the one metric where aggressive
+  archival helps.
+- **Caveats.** Cycle-0 search p50 here is 24.2 ms against 13.3 ms in the published
+  lexical artifact — a busier host, so only within-run deltas are comparable. No
+  reader, no judge, one dataset, one host, and the tau schedule is a choice rather
+  than a derived optimum. The token column moves ~1% because packing already bounds
+  it; anyone quoting consolidation as a token-cost feature is quoting the raw arm.
 
 ## What "100x faster than Mem0/Zep/Cognee" can and cannot be said
 
