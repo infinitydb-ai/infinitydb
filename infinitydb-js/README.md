@@ -8,6 +8,8 @@
 
 InfinityDB gives AI agents long-term neurosymbolic memory with deterministic recall, dynamic persona conflict resolution, and cryptographic SHA-256 audit proofs. Recall and write latency depend on dataset size, hardware, storage configuration, and workload.
 
+> **Engine parity note:** this JS SDK tracks the InfinityDB core engine at v1.4.2 semantics — explicit `supersedeFact` supersession, `asOf` recall, retention-decay scoring, and SHA-256 proof verification via `getProof`. Python [`infinitydb-ai`](https://pypi.org/project/infinitydb-ai/) 1.6.0 additionally ships automatic consolidation scheduling, the optional `[crypto]` vault, and MCP SSE plus an `infinitydb` CLI. Both packages are released under the same version number.
+
 ---
 
 ## Installation
