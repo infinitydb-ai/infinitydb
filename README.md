@@ -481,12 +481,14 @@ pip install "infinitydb-ai[crypto]"
 ```
 
 ```python
-from infinitydb.crypto import PerEntityKMS, SovereignVault
+from infinitydb.crypto import SovereignVault
 
-vault = SovereignVault(PerEntityKMS("keys.keyring"), "memories.sealed.db")
+vault = SovereignVault("memories.sealed.db", keyring_path="keys.keyring")
 vault.add("Caroline: I work at the hospital.", user_id="caroline", ts=1_700_000_000)
 vault.recall("where does Caroline work", user_id="caroline")
-vault.shred_entity("caroline")      # one DELETE of the data key; reads return [shredded]
+# {'results': [{'fact': 'Caroline: I work at the hospital', ..., 'sealed': True, 'readable': True}], ...}
+vault.shred_entity("caroline")      # one DELETE of the data key
+# later reads: fact '[shredded]', masked 1, and verify_proof() still passes
 ```
 
 Atoms are stored as AES-256-GCM ciphertext in a file separate from the keyring
