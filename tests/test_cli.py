@@ -145,3 +145,22 @@ def test_main_dispatches_install_and_reports_usage(tmp_path, capsys):
     assert main([]) == 2  # no subcommand: help, non-zero
     assert main(["--version"]) == 0
     assert capsys.readouterr().out.strip()
+
+
+def test_check_reads_the_v1_fixture_read_only(capsys):
+    fixture = Path(__file__).parent / "fixtures" / "format" / "v1.sqlite"
+    before = fixture.read_bytes()
+    assert main(["check", str(fixture)]) == 0
+    out = capsys.readouterr().out
+    assert "format v1 (reader v1)" in out
+    # The whole point of the command: inspecting an archive changes nothing,
+    # including the directory it sits in.
+    assert fixture.read_bytes() == before
+    assert sorted(p.name for p in fixture.parent.iterdir()) == ["v1.sqlite"]
+
+
+def test_check_refuses_a_file_that_is_not_a_memory(tmp_path, capsys):
+    assert main(["check", str(tmp_path / "missing.sqlite")]) == 2
+    junk = tmp_path / "junk.sqlite"
+    junk.write_bytes(b"not a database")
+    assert main(["check", str(junk)]) == 1

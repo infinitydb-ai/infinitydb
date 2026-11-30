@@ -32,7 +32,9 @@ from infinitydb.core.consolidation import (
     is_archival_candidate,
 )
 from infinitydb.core.consolidation import stability_days as consolidation_stability_days
+from infinitydb import format as format_contract
 from infinitydb.core.layout import build_context, order_by_zone
+from infinitydb.hlc import HybridClock
 from infinitydb.storage.engine import open_engine_store
 
 # An unconfirmed inference decays faster than an assertion or a verified fact.
@@ -307,6 +309,7 @@ class InfinityDB:
         initialize: bool = True,
         auto_consolidate_every: int | None = None,
         auto_consolidate_tau: float = DEFAULT_TAU,
+        writer_id: str | None = None,
     ) -> None:
         """Open the engine on SQLite (``db_path``) or PostgreSQL (``dsn``).
 
@@ -325,6 +328,14 @@ class InfinityDB:
 
         ``initialize=False`` skips the one-time DDL, for callers that manage
         their own migrations.
+
+        ``writer_id`` turns on hybrid logical clock stamps for this writer
+        (``infinitydb.hlc``). ``None`` (the default) writes nothing extra, so the
+        file and the published ingest timing are unchanged; set it when more than
+        one process or device writes to the same logical user and the writes have
+        to be ordered. Each writer needs its own distinct id: the stamp carries
+        it, which is what makes a cross-writer order provable
+        (``timeline()`` / ``verify_total_order()``).
 
         ``auto_consolidate_every`` turns the consolidation pass into a schedule:
         after every N successful ``add()`` calls for a user, the engine runs
@@ -391,7 +402,37 @@ class InfinityDB:
         self._atom_stats_cache: tuple[int, float] | None = None
         self._atom_df_cache: dict[str, int] = {}
 
+        # Refuse a file written by a newer release *before* any DDL runs, so this
+        # reader cannot add tables to a format it does not understand.
+        if self._store.backend_name == "sqlite":
+            format_contract.guard(self.conn, path=str(self.db_path))
+
         self._init_schema()
+
+        # Record the format this build writes, once, without touching an existing
+        # stamp: a reopen must not move the file's creation time.
+        if self._store.backend_name == "sqlite":
+            format_contract.stamp(self.conn)
+            self.conn.commit()
+
+        # An HLC is opt-in per writer. Its last issued stamp is persisted so a
+        # restart while the wall clock is behind cannot reissue a stamp that is
+        # already in the file.
+        self.writer_id = writer_id
+        self.clock: HybridClock | None = None
+        self._clock_writes = 0
+        if writer_id is not None:
+            row = self.conn.execute(
+                "SELECT value FROM infinitydb_schema_meta WHERE key = 'hlc_state'"
+            ).fetchone()
+            state = json.loads(row["value"]) if row else {"node": writer_id}
+            if state.get("node") != writer_id:
+                raise ValueError(
+                    "this file's hybrid clock belongs to writer "
+                    f"{state.get('node')!r}, not {writer_id!r}: one node id per "
+                    "file, or the total order stops being a total order"
+                )
+            self.clock = HybridClock.from_dict(state)
 
         # Legacy key-value cache; SQLite remains the source of truth.
         self._legacy_memories: dict[str, Memory] = {
@@ -616,6 +657,23 @@ class InfinityDB:
                 char_end INTEGER,
                 ts REAL NOT NULL
             );
+
+            -- Hybrid logical clock stamps, written only when the engine was
+            -- opened with a ``writer_id``. Separate from l1_atoms so the atom row
+            -- and its L6 proof stay byte-identical with and without a clock, and
+            -- so an older file needs no column migration to gain one. The UNIQUE
+            -- index is the invariant: two writes can never share a stamp, because
+            -- the stamp carries the writer's id and a writer's counter only moves
+            -- forward.
+            CREATE TABLE IF NOT EXISTS l1_clocks (
+                atom_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                writer TEXT NOT NULL,
+                stamp TEXT NOT NULL,
+                UNIQUE (user_id, stamp)
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_clocks_user_stamp
+                ON l1_clocks(user_id, stamp);
 
             -- Tier 3 consolidation state. One row per atom a consolidation
             -- pass has touched: ``canonical_id = atom_id`` for a canonical
@@ -1419,6 +1477,19 @@ class InfinityDB:
                     """,
                     (ep_id, user_id, cause_part, effect_part, log_id, now),
                 )
+
+        # HLC stamps, inside the same transaction as the atoms they describe, so
+        # a crash can never leave a stamped id with no atom or the reverse.
+        if self.clock is not None:
+            for atom_id, _fact, _cat, _weight, _start, _end in extracted_atoms:
+                self.conn.execute(
+                    """INSERT INTO l1_clocks (atom_id, user_id, writer, stamp)
+                       VALUES (?, ?, ?, ?)""",
+                    (atom_id, user_id, self.clock.node, self.clock.tick()),
+                )
+            self._clock_writes += 1
+            if self._clock_writes % 64 == 0:
+                self._persist_clock()
 
         return log_id
 
@@ -3991,8 +4062,96 @@ class InfinityDB:
             "l4_tenant_policies_deleted": c4,
         }
 
+    def _persist_clock(self) -> None:
+        """Save the clock's last stamp so a restart cannot reissue it."""
+        if self.clock is None or self._store.backend_name != "sqlite":
+            return
+        self.conn.execute(
+            "INSERT INTO infinitydb_schema_meta(key, value) VALUES ('hlc_state', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (json.dumps(self.clock.to_dict()),),
+        )
+
+    def timeline(self, user_id: str, *, limit: int | None = None) -> list[dict[str, Any]]:
+        """This user's atoms in hybrid logical clock order, one row per atom.
+
+        Empty when the engine was opened without a ``writer_id``: the stamps do
+        not exist rather than being reconstructed from wall time, because a
+        guessed order is not evidence of anything.
+        """
+        sql = (
+            "SELECT c.atom_id, c.stamp, c.writer, a.fact, a.ts, a.recorded_at "
+            "FROM l1_clocks c JOIN l1_atoms a ON a.id = c.atom_id "
+            "WHERE c.user_id = ? ORDER BY c.stamp ASC"
+        )
+        params: list[Any] = [user_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [dict(row) for row in self.conn.execute(sql, params)]
+
+    def verify_total_order(self, user_id: str | None = None) -> dict[str, Any]:
+        """Prove the stamps form one strict total order, or say where they do not.
+
+        Checks: every stamp parses, no stamp repeats, the stamps sort the same
+        way in Python and in SQLite, and every stamp has a live atom. Returns a
+        report rather than raising, because this is meant to run in a release
+        check and print what failed.
+        """
+        from infinitydb.hlc import StampError, total_order
+
+        where, params = ("WHERE user_id = ?", (user_id,)) if user_id else ("", ())
+        rows = self.conn.execute(
+            f"SELECT c.atom_id, c.user_id, c.stamp FROM l1_clocks c {where}", params
+        ).fetchall()
+        report: dict[str, Any] = {
+            "stamps": len(rows),
+            "writers": [],
+            "problems": [],
+            "ok": True,
+        }
+        by_user: dict[str, list[str]] = {}
+        writers = set()
+        for row in rows:
+            by_user.setdefault(row["user_id"], []).append(row["stamp"])
+            writers.add(row["stamp"].rsplit("-", 1)[-1])
+        report["writers"] = sorted(writers)
+        for scope, stamps in by_user.items():
+            try:
+                ordered = total_order(stamps)
+            except StampError as exc:
+                report["ok"] = False
+                report["problems"].append(f"{scope}: {exc}")
+                continue
+            sqlite_order = [
+                row["stamp"]
+                for row in self.conn.execute(
+                    "SELECT stamp FROM l1_clocks WHERE user_id = ? ORDER BY stamp ASC",
+                    (scope,),
+                )
+            ]
+            if ordered != sqlite_order:
+                report["ok"] = False
+                report["problems"].append(
+                    f"{scope}: Python and SQLite disagree on stamp order"
+                )
+        orphans = self.conn.execute(
+            "SELECT count(*) FROM l1_clocks c "
+            "WHERE NOT EXISTS (SELECT 1 FROM l1_atoms a WHERE a.id = c.atom_id)"
+        ).fetchone()[0]
+        if orphans:
+            report["ok"] = False
+            report["problems"].append(f"{orphans} stamp(s) without an atom")
+        return report
+
     def close(self) -> None:
         """Close the connection and release its file, WAL or pool handles."""
+        if self.clock is not None and self._store.backend_name == "sqlite":
+            try:
+                self._persist_clock()
+                self.conn.commit()
+            except Exception:  # pragma: no cover - closing must not raise
+                pass
         self._store.close()
 
     def __enter__(self) -> "InfinityDB":
@@ -4040,6 +4199,8 @@ class InfinityDB:
             "l6_cryptographic_proofs": l6_count,
             "backend": "SQLite-WAL" if self._store.backend_name == "sqlite" else "PostgreSQL",
             "tenant_id": self.tenant_id,
+            "format_version": format_contract.FORMAT_VERSION,
+            "writer_id": self.writer_id,
             # This is a design target, not a measured latency guarantee.
             "p95_recall_target_ms": "<5.0",
         }

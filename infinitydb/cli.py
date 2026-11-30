@@ -294,6 +294,32 @@ def doctor(db_path: str | None = None, out=print) -> int:
 # --------------------------------------------------------------------------
 # serve + argument parsing
 # --------------------------------------------------------------------------
+def check_file(path: str, out=print) -> int:
+    """Say what a memory file is and whether this reader can still read it.
+
+    This is the command a customer runs on an archive they found in a bucket: it
+    answers "does the current release still open this, and whose file is it?"
+    without opening the engine, so a newer-format file is reported rather than
+    written to. Exit status is 0 only when the file opens.
+    """
+    from infinitydb import format as format_contract
+
+    if not os.path.exists(path):
+        out(f"no file at {path}")
+        return 2
+    try:
+        info = format_contract.read_format(path)
+    except format_contract.FormatError as exc:
+        out(str(exc))
+        return 1
+    out(format_contract.describe(path))
+    if info["legacy"]:
+        out("legacy          yes (unstamped; adopted as v1 on the next write)")
+    if info["writer"]:
+        out(f"writer          {info['writer']}")
+    return 0
+
+
 def serve(
     transport: str = "stdio",
     host: str = "127.0.0.1",
@@ -340,6 +366,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_cmd = sub.add_parser("doctor", help="end-to-end self-check")
     doctor_cmd.add_argument("--db", default=None)
 
+    check_cmd = sub.add_parser(
+        "check", help="report a file's format version and tenant, read-only"
+    )
+    check_cmd.add_argument("path", help="the .sqlite memory file to inspect")
+
     return parser
 
 
@@ -367,6 +398,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report["proof_chain_ok"] else 1
     if args.command == "doctor":
         return doctor(args.db)
+    if args.command == "check":
+        return check_file(args.path)
     parser.print_help()
     return 2
 
