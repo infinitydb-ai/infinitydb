@@ -164,3 +164,59 @@ def test_check_refuses_a_file_that_is_not_a_memory(tmp_path, capsys):
     junk = tmp_path / "junk.sqlite"
     junk.write_bytes(b"not a database")
     assert main(["check", str(junk)]) == 1
+
+
+def test_merge_copies_one_store_into_another_and_verifies(tmp_path, capsys):
+    source = tmp_path / "laptop.sqlite"
+    target = tmp_path / "server.sqlite"
+    db = InfinityDB(str(source))
+    db.add("I maintain the payment service at Harrow Labs", user_id="ada")
+    db.close()
+    db = InfinityDB(str(target))
+    db.add("I review every design doc on Thursdays", user_id="ada")
+    db.close()
+
+    assert main(["merge", str(source), "--into", str(target)]) == 0
+    out = capsys.readouterr().out
+    assert "proofs" in out and "failed" in out
+    assert "0 failed" in out
+
+    # Both facts are now in the target; the source is untouched.
+    db = InfinityDB(str(target))
+    try:
+        facts = {row[0] for row in db.conn.execute("SELECT fact FROM l1_atoms")}
+    finally:
+        db.close()
+    assert len(facts) == 2
+
+
+def test_upgrade_copies_a_legacy_file_to_the_current_format(tmp_path, capsys):
+    import sqlite3
+
+    legacy = tmp_path / "legacy.sqlite"
+    db = InfinityDB(str(legacy))
+    db.add("I live in Bengaluru", user_id="ada")
+    db.close()
+    conn = sqlite3.connect(legacy)
+    conn.execute("DELETE FROM infinitydb_schema_meta WHERE key = 'format_version'")
+    conn.commit()
+    conn.close()
+
+    out_path = tmp_path / "v1.sqlite"
+    assert main(["upgrade", str(legacy), str(out_path)]) == 0
+    out = capsys.readouterr().out
+    assert "legacy -> v1" in out
+    assert "0 failed" in out
+    assert out_path.exists()
+
+    # A legacy file dropped by a reader of the wrong vintage is a non-zero exit,
+    # not a traceback.
+    newer = tmp_path / "newer.sqlite"
+    conn = sqlite3.connect(out_path)
+    conn.execute(
+        "UPDATE infinitydb_schema_meta SET value = '99' WHERE key = 'format_version'"
+    )
+    conn.commit()
+    conn.close()
+    assert main(["upgrade", str(out_path), str(newer)]) == 1
+    assert "cannot upgrade it downwards" in capsys.readouterr().out

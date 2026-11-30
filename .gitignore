@@ -26,3 +26,6 @@ benchmarks/arena/results/*.db-shm
 # Per-question checkpoints written by the LongMemEval harness (resume state,
 # duplicated by the .json result next to them)
 benchmarks/*.jsonl
+
+# Rust build output for the second format reader (rebuildable)
+rust/infinitydb-read/target/

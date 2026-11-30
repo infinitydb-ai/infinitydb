@@ -1,12 +1,12 @@
-# The ten-year file: format, tenancy, and multi-writer order
+# The ten-year file: format, tenancy, order, merge, upgrade, and a second reader
 
 The pitch that survives diligence is not "we retrieve better". It is that the
 memory a customer writes today is **still their memory, in the same file, ten
 years from now** — readable without this project's cloud, provable without this
 project's keys, and separable per tenant without a database administrator.
 
-Three things had to become true for that sentence to be checkable. All three are
-in this repository as of the 1.6.x line, each with a test that fails if it stops
+Six things had to become true for that sentence to be checkable. All six are in
+this repository as of the 1.6.x line, each with a test that fails if it stops
 being true.
 
 | Promise | Mechanism | Test that fails if it breaks |
@@ -14,6 +14,9 @@ being true.
 | A v1 file opens on every later release | `infinitydb/format.py` + a committed v1 fixture; a newer file is refused *before* any write | `tests/test_format_contract.py` |
 | One tenant's memory is not in another tenant's file | `infinitydb/tenancy.py`: one SQLite file per tenant, self-describing, containment-checked paths | `tests/test_tenancy.py` (100k atoms, two tenants, one user id) |
 | Writes from two devices have one order | `infinitydb/hlc.py`: hybrid logical clock stamps on every atom when a `writer_id` is set | `tests/test_writer_order.py`, `tests/test_hlc.py` |
+| Two stores merge into one, proofs intact | `infinitydb/merge.py` + `infinitydb merge`: atom ids namespaced, log ids preserved, re-verified after the copy | `tests/test_merge.py` |
+| An old file moves to a new format version verifiably | `infinitydb/format_migrate.py` + `infinitydb upgrade`: new file by default, SHA-256 both sides, full proof re-check | `tests/test_format_migrate.py` (synthetic v1 -> v2 step) |
+| A reader that is not this code reads the file | `rust/infinitydb-read/`: independent reader, same stamp rule, recomputes every L6 proof | `cargo test`, `tests/test_rust_reader.py` |
 
 Nothing here needs a network call, an API key, a model, or a new dependency.
 `dependencies = []` is unchanged.
@@ -141,19 +144,106 @@ What the implementation guarantees, and how each is checked:
 so the default path — and the published ingest timing — are byte-for-byte
 unchanged. This is the same discipline as the other Sprint 3 extras.
 
-**Open:** *merging* two stores' contents. This release proves the order, not the
-union; a merge tool has to copy atoms, proofs, windows and consolidation state
-while preserving each writer's chain, and shipping that without a measured
-corpus would be the kind of claim this repository has already retracted once.
-The roadmap item says "a two-writer merge with a verifiable total order": the
-verifiable total order is now shipped and tested, the merge is not.
+## 4. Two stores become one, and the proofs still verify
+
+The order above is worthless if two machines' memories never meet: the order
+exists exactly so a merge can produce a defensible union. `infinitydb/merge.py`
+and `infinitydb merge` do that copy.
+
+```bash
+infinitydb merge laptop.sqlite --into server.sqlite          # copy, then verify
+infinitydb merge laptop.sqlite --into server.sqlite --dry-run # report only
+infinitydb merge laptop.sqlite --into server.sqlite --user ada
+```
+
+The command exits non-zero unless the target verifies afterwards: every copied
+atom's L6 proof is re-checked in the target, and the clock order is re-verified
+when the file has one.
+
+Two design decisions carry the whole thing, and both were found by breaking them
+first:
+
+- **Atom ids are namespaced (`<atom>__m<merge_tag>`); L0 log ids are not.** The
+  proof digest covers `source_log_id`, so renaming a log id invalidates every
+  proof that points at it. Atoms are remapped so the same fact added on two
+  machines does not collide; logs keep their content-derived ids so the
+  provenance chain survives the copy.
+- **A log-id collision with different raw text is refused, not resolved.** Two
+different raw texts hashing to one id would mean the target already contains a
+  log that is not the source's log; the merge copies the rest and records the
+  clash in `report.conflicts`.
+
+**Limits, stated:** merge is a union, not a conflict-resolution engine. When both
+stores hold a *different current value* for the same attribute — one says Lisbon,
+the other says Bengaluru — the merge keeps both atoms and the higher clock stamp
+wins at read time; it does not pick a winner, rewrite history, or delete the
+loser. Resolving that requires a policy about which writer is right, which is a
+product decision this code cannot make for you. Re-running a merge is safe
+(dedupe is by atom id after remapping), and the source is never modified.
+
+## 5. Upgrading an old file, without trusting the upgrade
+
+A format contract is only half a ten-year promise. The other half is the tool
+that moves a file from v1 to v2 when the format finally changes.
+
+```bash
+infinitydb upgrade old.sqlite new.sqlite --dry-run
+infinitydb upgrade old.sqlite new.sqlite
+infinitydb upgrade old.sqlite --in-place     # writes old.sqlite.bak-v1 first
+```
+
+This is *not* `infinitydb-migrate`, which imports memory from another product;
+`upgrade` moves an InfinityDB file between format versions.
+
+- **Never in place by accident.** The default writes a new file. In place keeps
+  `<name>.bak-v<old>` and says so in the report.
+- **SHA-256 on both sides**, plus a full proof re-verification of the result, and
+  an HLC order check when the file has clocks. A result that does not verify
+  raises and leaves no partial output.
+- **Dry run means dry**: it executes the real steps on a temporary copy and
+  deletes it, rather than taking a code path that skips writing.
+
+Today `FORMAT_VERSION` is 1, so there is no real step yet: legacy unstamped files
+are adopted as v1 and a v1 file is copied byte-for-byte. The framework is
+exercised by a synthetic v1 -> v2 step (a column plus a stamp bump) in
+`tests/test_format_migrate.py`, because an upgrade tool that has never upgraded a
+file is a promise, not a tool.
+
+## 6. A second implementation reads the file
+
+"Readable in ten years" is untestable if the only reader is the code making the
+claim. `rust/infinitydb-read/` is an independent reader — no Python, no package,
+no network — that opens the file read-only, reproduces the format-stamp rule
+(refusing anything newer than it knows), and re-verifies every L6 proof by
+recomputing `sha256(fact + source_log_id)` and checking the recorded character
+range of the raw log.
+
+```bash
+cd rust/infinitydb-read && cargo build --release
+./target/release/infinitydb-read ../../tests/fixtures/format/v1.sqlite --facts
+# format v1 (rust reader v1), tenant -, writer -, 6 atoms
+# proofs          6 checked, 0 failed
+```
+
+Exit codes: `0` ok, `1` not a readable memory, `3` newer format than this reader,
+`4` a proof did not verify. CI builds it, runs its own tests, and then runs
+`tests/test_rust_reader.py`, which puts the Python and Rust readers on the same
+committed fixture and on a store the Python package just wrote — so a format
+change one side accepts and the other rejects fails the build.
+
+**Limits, stated:** the Rust reader is a *reader*: it verifies what is there and
+prints atoms; it does not write, recall, or implement ranking. It is ~230 lines
+against the Python package's full engine, which is the point — a format you can
+reimplement in an afternoon is a format that survives you.
 
 ## How to verify all of this in one minute
 
 ```bash
 infinitydb check tests/fixtures/format/v1.sqlite
 python -m pytest tests/test_format_contract.py tests/test_tenancy.py \
-                 tests/test_writer_order.py tests/test_hlc.py -q
+                 tests/test_writer_order.py tests/test_hlc.py \
+                 tests/test_merge.py tests/test_format_migrate.py -q
+(cd rust/infinitydb-read && cargo test --release)
 ```
 
 Nothing in that command touches the network, needs a key, or writes outside a

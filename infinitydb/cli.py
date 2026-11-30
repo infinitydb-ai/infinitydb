@@ -21,8 +21,9 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 SERVER_NAME = "infinitydb"
 TARGETS = ("all", "cursor", "claude-code", "claude-desktop")
@@ -320,6 +321,57 @@ def check_file(path: str, out=print) -> int:
     return 0
 
 
+def merge_command(
+    source: str,
+    target: str,
+    *,
+    user_id: str | None = None,
+    dry_run: bool = False,
+    out=print,
+) -> int:
+    """Copy one store's memory into another and verify the result."""
+    from infinitydb.merge import merge, verify_merge
+
+    report = merge(source, target, user_id=user_id, dry_run=dry_run)
+    out(str(report))
+    if dry_run:
+        return 0
+    result = verify_merge(source, target, merge_tag=report.merge_tag, user_id=user_id)
+    out(
+        f"verify          {result['atoms_checked']} atoms, "
+        f"{result['proofs_checked']} proofs, "
+        f"{len(result['proofs_failed'])} failed"
+    )
+    return 0 if result["ok"] else 1
+
+
+def upgrade_command(
+    source: str,
+    target: str | None = None,
+    *,
+    dry_run: bool = False,
+    in_place: bool = False,
+    overwrite: bool = False,
+    out=print,
+) -> int:
+    """Copy a memory file forward to the current format version, then verify it.
+
+    This upgrades the *on-disk format* of a file. Bringing memory in from another
+    product is ``infinitydb-migrate``, a different command for a different job.
+    """
+    from infinitydb.format_migrate import FormatUpgradeError, upgrade
+
+    try:
+        report = upgrade(
+            source, target, dry_run=dry_run, in_place=in_place, overwrite=overwrite
+        )
+    except (FormatUpgradeError, FileExistsError, FileNotFoundError, ValueError) as exc:
+        out(f"migrate failed: {exc}")
+        return 1
+    out(str(report))
+    return 0 if report.ok else 1
+
+
 def serve(
     transport: str = "stdio",
     host: str = "127.0.0.1",
@@ -371,6 +423,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check_cmd.add_argument("path", help="the .sqlite memory file to inspect")
 
+    merge_cmd = sub.add_parser(
+        "merge", help="copy one store's memory into another and verify it"
+    )
+    merge_cmd.add_argument("source", help="the store to copy from (never modified)")
+    merge_cmd.add_argument("--into", dest="target", required=True, help="the store to copy into")
+    merge_cmd.add_argument("--user", default=None, help="only copy this user's memory")
+    merge_cmd.add_argument("--dry-run", action="store_true", help="report without writing")
+
+    upgrade_cmd = sub.add_parser(
+        "upgrade",
+        help="copy a memory file forward to the current format version, verifying it",
+    )
+    upgrade_cmd.add_argument("source")
+    upgrade_cmd.add_argument("target", nargs="?", default=None)
+    upgrade_cmd.add_argument("--dry-run", action="store_true")
+    upgrade_cmd.add_argument("--in-place", action="store_true")
+    upgrade_cmd.add_argument("--overwrite", action="store_true")
+
     return parser
 
 
@@ -400,6 +470,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return doctor(args.db)
     if args.command == "check":
         return check_file(args.path)
+    if args.command == "merge":
+        return merge_command(
+            args.source, args.target, user_id=args.user, dry_run=args.dry_run
+        )
+    if args.command == "upgrade":
+        return upgrade_command(
+            args.source,
+            args.target,
+            dry_run=args.dry_run,
+            in_place=args.in_place,
+            overwrite=args.overwrite,
+        )
     parser.print_help()
     return 2
 

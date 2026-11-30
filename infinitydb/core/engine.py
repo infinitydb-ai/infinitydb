@@ -433,6 +433,11 @@ class InfinityDB:
                     "file, or the total order stops being a total order"
                 )
             self.clock = HybridClock.from_dict(state)
+            # Record the writer in the format stamp too, so a reader that knows
+            # nothing about HLC tables (any other language) can still say whose
+            # file this is. INSERT OR IGNORE: never rewritten on a reopen.
+            format_contract.stamp(self.conn, writer=writer_id)
+            self.conn.commit()
 
         # Legacy key-value cache; SQLite remains the source of truth.
         self._legacy_memories: dict[str, Memory] = {

@@ -1,0 +1,17 @@
+[package]
+name = "infinitydb-read"
+version = "0.1.0"
+edition = "2021"
+description = "A second, independent reader for the InfinityDB v1 memory format"
+license = "MIT"
+
+[[bin]]
+name = "infinitydb-read"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 2
