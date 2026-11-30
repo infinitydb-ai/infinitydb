@@ -48,8 +48,14 @@ makes no network call and calls no model — that is a test, not a claim
 ### "Extraction quality will be poor without a model."
 
 Correct, and it is a design choice: deterministic patterns only. The engine takes
-an `extractor=` callable if you want model-written facts; that path is not measured
-here and is not what the benchmark rows describe.
+an `extractor=` callable if you want model-written facts, and that path has now
+been measured against the default one on the same questions: it **loses**. One
+LoCoMo conversation (314 of 419 turns, 150 questions), `gpt-oss-120b` facts:
+66.67% → 55.33% evidence recall@10, 0 gains / 17 losses, p=1.5e-5, and 15 of
+the 17 losses are the evidence being pushed below rank 10 rather than lost. A
+weaker model lost 8.0 points. Extraction stays off by default, and the arm is
+reproducible with `benchmarks/extraction_arm.py`; the benchmark rows below still
+describe the deterministic path only.
 
 ---
 

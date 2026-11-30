@@ -1,0 +1,178 @@
+{
+  "schema": "infinitydb-extraction-arm/1",
+  "generated_at": "2026-11-30T17:22:25Z",
+  "dataset": "benchmarks/.cache/locomo10.json",
+  "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "dataset_conversations": 1,
+  "extractor": {
+    "label": "openai/gpt-oss-20b @ https://api.groq.com/openai/v1",
+    "spec": "groq",
+    "model": "openai/gpt-oss-20b",
+    "base_url": "https://api.groq.com/openai/v1",
+    "measured": true,
+    "cache": "benchmarks/.cache/extraction-arm-groq-20b.jsonl"
+  },
+  "settings": {
+    "top_k": 10,
+    "max_conversations": 1,
+    "max_questions_per_conversation": 1000,
+    "max_turns": null,
+    "budget_tokens": null
+  },
+  "cost": {
+    "turns": 419,
+    "unique_turns": 419,
+    "calls": 0,
+    "cache_hits": 214,
+    "errors": 0,
+    "estimated_input_tokens": 0,
+    "estimated_output_tokens": 0,
+    "estimated_total_tokens": 0,
+    "extraction_seconds": 0.0,
+    "workers": 6,
+    "extraction_errors": 0,
+    "note": "token counts are chars/4 estimates; the endpoint's own usage is not returned by the hook",
+    "facts_extracted": 434,
+    "turns_extracted": 214,
+    "turns_skipped": 205,
+    "partial": true
+  },
+  "arms": {
+    "lexical": {
+      "description": "verbatim turns, no extractor (the default path)",
+      "evidence_recall_at_k": 44.0,
+      "evidence_coverage_at_k": 46.0,
+      "recall_p50_ms": 4.96,
+      "recall_p95_ms": 8.07
+    },
+    "hybrid": {
+      "description": "verbatim turns plus extractor facts",
+      "evidence_recall_at_k": 36.0,
+      "evidence_coverage_at_k": 38.0,
+      "recall_p50_ms": 7.68,
+      "recall_p95_ms": 11.77
+    }
+  },
+  "questions": 150,
+  "questions_with_coverage": 150,
+  "coverage_threshold": 0.75,
+  "questions_scored_from": 152,
+  "identical_payloads": 0,
+  "gains": [],
+  "losses": [
+    {
+      "conversation": 0,
+      "question": "Where has Melanie camped?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Melanie go camping in June?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What did Melanie paint recently?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "How many times has Melanie gone to the beach in 2023?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What kind of art does Caroline make?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "Who supports Caroline when she has a negative experience?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Caroline and Melanie go to a pride fesetival together?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What would Caroline's political leaning likely be?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "What has Melanie painted?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What musical artists/bands has Melanie seen?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What are some changes Caroline has faced during her transition journey?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What did Melanie and her family do while camping?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    }
+  ],
+  "losses_displaced_not_lost": 11,
+  "mcnemar_exact_p": 0.000488,
+  "ingest": {
+    "conversation_0": {
+      "lexical": {
+        "turns": 214,
+        "atoms": {
+          "turn": 214,
+          "fact": 3,
+          "fact_windows": 0
+        },
+        "ingest_p50_ms": 9.51
+      },
+      "hybrid": {
+        "turns": 214,
+        "atoms": {
+          "turn": 214,
+          "fact": 428,
+          "fact_windows": 425
+        },
+        "ingest_p50_ms": 11.14
+      }
+    }
+  },
+  "gate": {
+    "required_points": 2.0,
+    "delta_points": -8.0,
+    "passed": false,
+    "note": "the hybrid arm must beat the lexical arm by at least 2.0 points of evidence recall@10 to be worth a model call on every write; below that it ships off by default and this run is published as a negative result"
+  }
+}

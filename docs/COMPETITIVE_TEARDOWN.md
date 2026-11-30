@@ -254,7 +254,7 @@ All numbers: 10 LoCoMo conversations, 1,986 questions, `top_k=10`, no reader.
 | base-verb / past-tense token fix ("move" vs "moved") | found while testing capture | **0.7795** | **0.5454** | **kept** (a real bug: the candidate scored zero and was dropped) |
 | dense fusion: local MiniLM embeddings over turn windows, RRF with lexical at weight 0.3 | Graphiti hybrid retrieval (vector + full-text + graph in one call) | **0.7867** | **0.5487** | **kept**, opt-in (`dense=`): +0.9% relative recall, 8% fewer context tokens, 2.7× p50 latency. Weight is the knob — 1.0 regressed to 0.7768 |
 | session/entity scoping + in-scope IDF | MemPalace wing/room filters | 0.7799 (pooled) vs 0.7331 unscoped | 0.5450 | **kept**, measured by `scoped_probe.py` |
-| candidate hook for `extractor=` | mem0/TencentDB LLM extraction | n/a (needs a model) | n/a | **shipped as an opt-in callable**, not measured |
+| candidate hook for `extractor=` (`benchmarks/extraction_arm.py`) | mem0/TencentDB LLM extraction | 0.6667 → 0.5533 on one conversation (314/419 turns, `gpt-oss-120b`), 0 gains / 17 losses, p=1.5e-5 | n/a | **measured, negative — off by default**; 15 of 17 losses are displacement, gold evidence still reachable at k=200 |
 | MMR diversity reranking | Graphiti `mmr` reranker | unchanged | unchanged | reverted (chunks do not overlap; Jaccard ≈ 0) |
 | cross-encoder `ms-marco-MiniLM-L-6` | Graphiti `cross_encoder` | 0.7852 | 0.5500 | shipped as `rerank=` plug-in, **off** (13× latency for <1%) |
 | date-window boost for "last week"-style queries | mem0 date grounding | 0.7781 | 0.5448 | reverted (no measurable effect on this dataset) |

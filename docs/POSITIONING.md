@@ -43,6 +43,16 @@ with adjectives.
   benchmark or a repository can establish.
 - **No users, stars, revenue or design partners.** None of that exists in this
   repository, so none of it belongs in a pitch.
+- **Model-written facts are measured, and they lose.** The `extractor=` hook was
+  a promise with no number behind it. It has one now, and it is negative: on one
+  LoCoMo conversation (314 of its 419 turns, 150 questions), `gpt-oss-120b` facts
+  cost **11.3 points** of evidence recall@10 (66.67% → 55.33%, 0 gains / 17
+  losses, McNemar p=1.5e-5); 15 of the 17 losses are *displacement*, not lost
+  memory — the gold turn is still retrievable at k=200. A weaker model
+  (`gpt-oss-20b`) lost 8.0 points on the same test. Extraction is off by default
+  and this result is the reason; do not pitch hybrid extraction until something
+  changes the ranking, not the extractor
+  ([results](../benchmarks/README.md#hybrid-extraction-arm-the-one-arm-that-needs-a-key)).
 
 ## Claims to avoid
 

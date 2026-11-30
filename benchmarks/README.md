@@ -42,6 +42,71 @@ summary, uploads the JSON as an artifact and attests its provenance with
 certification. The smoke suite differs in question count by design, and its delta
 column is not a comparison.
 
+## Hybrid extraction arm (the one arm that needs a key)
+
+`add(..., extractor=fn)` existed with no measurement behind it: no harness in this
+repository ever passed an extractor. `extraction_arm.py` is that measurement. Two
+stores ingest the identical conversation turn by turn — **lexical** (the default
+path) and **hybrid** (the same turns plus extractor facts) — then answer the same
+questions at the same `k`, scored by the same evidence test the parity gate uses.
+
+```bash
+python benchmarks/extraction_arm.py --extractor groq --max-convos 1 --extract-only
+python benchmarks/extraction_arm.py --extractor groq --output benchmarks/extraction-arm-results.json
+# re-score an existing cache without another API call
+python benchmarks/extraction_arm.py --extractor groq --max-convos 1 --no-extract --allow-partial
+```
+
+The endpoint is any OpenAI-compatible `/chat/completions`; the key is named by
+`--key-env` (default `GROQ_API_KEY`) and never written anywhere. `--extractor stub`
+runs the whole harness with no key and no network, and its report is labelled
+`plumbing only` — it is not a measurement.
+
+### Measured result: extraction costs recall
+
+The **gate was stated before the run**: hybrid must gain at least **2.0 points** of
+evidence recall@10 to be worth a model call on every write. It did not. Published
+metric (substring, same test as the parity gate), one LoCoMo conversation, 150
+scorable questions, `openai/gpt-oss-120b` on Groq:
+
+| arm | evidence recall@10 | tokens/q |
+| --- | --- | --- |
+| lexical (default, 314 of the conversation's 419 turns ingested) | **66.67%** | 0 |
+| + model facts (549 facts from 314 turns) | 55.33% | ~250 in, ~35 out per write |
+| paraphrase-tolerant coverage@10 | 68.00% → 57.33% | — |
+
+**0 questions gained, 17 lost** (exact McNemar p = 1.5e-5). Below the same harness,
+same questions, weaker model (`gpt-oss-20b`, 214 turns): 44.00% → 36.00%, 0 gains /
+12 losses, p = 5.0e-4. Raw rows: [`extraction-arm-120b.json`](extraction-arm-120b.json),
+[`extraction-arm-20b.json`](extraction-arm-20b.json).
+
+Two diagnostics make it a specific result rather than a shrug:
+
+* **It is displacement, not amnesia.** 15 of the 17 losses keep the gold evidence in
+the store — a k=200 recall still returns it. The facts take rank-1..10 slots away
+from verbatim turns, which are themselves already evidence-shaped.
+* **More k does not fix it.** At k=20 the gap is −6.00 points (0 gains / 9 losses),
+at k=40 −6.67 (0 gains / 10 losses): narrower, still negative
+([k=20](extraction-arm-120b-k20.json), [k=40](extraction-arm-120b-k40.json)).
+
+What this does not establish: the run is **partial** — Groq's free tier caps
+tokens *per day* (200k on `gpt-oss-120b`, spent at 199,668) and the harness was
+stopped at 314 of 419 turns, so absolute recall is not comparable to the 0.8480
+full-corpus rows above; only the paired delta is. One conversation, two models, one
+provider, no reader model. The honest reading: *as currently implemented*, facts are
+indexed into the same windows as turns and therefore compete with them — the
+negative result is about **where extraction output is searched**, not about whether
+an LLM can write a good fact. A follow-up that indexes facts in a separate channel
+and fuses them (as `dense=` does) is a different arm and would have to be measured
+on its own before any hybrid claim is made.
+
+Extraction is cached to JSONL keyed by turn text *and* endpoint+model, so a re-score
+costs nothing, an interrupted run resumes, and one model's facts can never be reused
+under another's name. A throttled turn is never cached as "no facts": it stays
+pending and the next run pays for it. The corpus (5,880 unique turns, 1,986
+questions) is fetched by `reproduce.sh` and pinned by SHA-256; the harness records
+the dataset digest instead of committing the file.
+
 ## Budget policy and the warm working set (Tier 1)
 
 Two Tier-1 changes ship with measurements, and one of them is a negative result.
