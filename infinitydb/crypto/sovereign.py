@@ -32,6 +32,8 @@ import sqlite3
 import time
 from typing import Any, Iterable
 
+from infinitydb.erasure import ErasureAttestor
+
 try:  # pragma: no cover - exercised by the without-extra import test
     from cryptography.exceptions import InvalidSignature, InvalidTag
     from cryptography.hazmat.primitives import serialization
@@ -404,10 +406,14 @@ class SovereignVault:
         keyring_path: str | os.PathLike[str] | None = None,
         tenant_id: str = "default",
         require_signed_writes: bool = False,
+        ledger_path: str | os.PathLike[str] | None = None,
     ) -> None:
         _require_crypto()
         self.tenant_id = tenant_id
         self.require_signed_writes = bool(require_signed_writes)
+        # With a ledger, a shred is written down before the key is deleted, so a
+        # restored backup cannot bring the entity back. See infinitydb.erasure.
+        self.ledger_path = os.fspath(ledger_path) if ledger_path is not None else None
         if keyring_path is None:
             keyring_path = os.path.expanduser("~/.infinitydb/keyring.db")
         self.kms = PerEntityKMS(keyring_path)
@@ -637,8 +643,54 @@ class SovereignVault:
         }
 
     def shred_entity(self, user_id: str, tenant_id: str | None = None) -> bool:
-        """Destroy one entity's key. Later reads are masked, proofs still verify."""
+        """Destroy one entity's key. Later reads are masked, proofs still verify.
+
+        With ``ledger_path`` configured the revocation is appended and fsynced
+        *before* the key is deleted, which is what makes the erasure survive a
+        backup restore; without it this is the O(1) delete only, and a restored
+        keyring resurrects the entity. Prefer :meth:`attestor` in a deployment
+        that has backups.
+        """
         return self.kms.shred_entity(user_id, tenant_id or self.tenant_id)
+
+    # -- durable erasure ---------------------------------------------------
+    def attestor(self) -> ErasureAttestor | None:
+        """The ledger-backed eraser, or ``None`` when no ledger is configured."""
+        if self.ledger_path is None:
+            return None
+        return ErasureAttestor.from_vault(self, self.ledger_path)
+
+    def erase_with_ledger(
+        self,
+        user_id: str,
+        tenant_id: str | None = None,
+        *,
+        reason: str = "dsar",
+    ) -> dict[str, Any]:
+        """Write-ahead erasure plus a receipt a third party can verify offline."""
+        attestor = self.attestor()
+        if attestor is None:
+            raise RuntimeError(
+                "no erasure ledger configured: pass ledger_path= to SovereignVault"
+            )
+        return attestor.erase(user_id, tenant_id or self.tenant_id, reason=reason)
+
+    def reconcile_erasures(self) -> dict[str, Any]:
+        """Re-apply every recorded revocation. Call this after a restore."""
+        attestor = self.attestor()
+        if attestor is None:
+            return {"revoked_entities": 0, "re_shredded": 0, "already_absent": 0}
+        return attestor.reconcile()
+
+    def erasure_receipt(
+        self, user_id: str, tenant_id: str | None = None
+    ) -> dict[str, Any]:
+        attestor = self.attestor()
+        if attestor is None:
+            raise RuntimeError(
+                "no erasure ledger configured: pass ledger_path= to SovereignVault"
+            )
+        return attestor.receipt(user_id, tenant_id or self.tenant_id)
 
     def close(self) -> None:
         self.conn.close()
