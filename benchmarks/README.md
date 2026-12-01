@@ -91,12 +91,14 @@ lost the same way: 44.00% → 36.00%, 0 gains / 12 losses, p=5.0e-4
 
 Two diagnostics make it a specific result rather than a shrug:
 
-* **It is displacement, not amnesia.** 15 of the 17 losses keep the gold evidence in
+* **It is displacement, not amnesia.** 24 of the 25 losses keep the gold evidence in
 the store — a k=200 recall still returns it. The facts take rank-1..10 slots away
 from verbatim turns, which are themselves already evidence-shaped.
-* **More k does not fix it.** At k=20 the gap is −6.00 points (0 gains / 9 losses),
-at k=40 −6.67 (0 gains / 10 losses): narrower, still negative
-([k=20](extraction-arm-120b-k20.json), [k=40](extraction-arm-120b-k40.json)).
+* **More k does not fix it.** At k=20 the gap is −12.00 points, still with **0
+gains**; the fused arm narrows to −2.00 and still loses
+([k=20](extraction-arm-120b-complete-k20.json)). On the earlier 314-turn
+checkpoint the gap also stayed negative at k=40 (−6.67), so the trend is not a
+k artifact.
 
 ### I checked the obvious fix: facts in their own channel
 
@@ -111,10 +113,10 @@ placement only: a fact can help solely by pulling its turn into the top 10.
 
 | arm | evidence recall@10 | vs lexical | gains / losses | McNemar p |
 | --- | --- | --- | --- | --- |
-| lexical (default) | 66.67% | — | — | — |
-| facts in the same index | 55.33% | −11.34 | 0 / 17 | 1.5e-5 |
-| facts in their own channel, fused | 64.00% | −2.67 | 2 / 6 | 0.289 |
-| … at fact weight 0.25 | 64.67% | −2.00 | 2 / 5 | 0.453 |
+| lexical (default) | 89.33% | — | — | — |
+| facts in the same index | 72.67% | −16.66 | 0 / 25 | 6.0e-8 |
+| facts in their own channel, fused | 84.67% | −4.66 | 3 / 10 | 0.092 |
+| … at fact weight 0.25 | 86.00% | −3.33 | 4 / 9 | 0.267 |
 
 The placement hypothesis was **mostly right and still not enough**. Separating the
 channels brings 21 of the 25 lost questions back and turns a 16.7-point loss into a
