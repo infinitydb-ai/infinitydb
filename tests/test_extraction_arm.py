@@ -23,7 +23,9 @@ from extraction_arm import (
     ExtractionCache,
     coverage_hit,
     evidence_hit,
+    fuse_units,
     ingest,
+    ingest_facts,
     main,
     mcnemar_exact,
     stub_extractor,
@@ -173,6 +175,66 @@ def test_a_partial_cache_never_calls_the_api_during_ingest(tmp_path: Path) -> No
     assert called == []
     assert stats["turns"] == 2
     assert stats["atoms"]["fact_windows"] == 2
+
+
+def test_a_fact_promotes_its_turn_into_the_top_k() -> None:
+    """The point of the fusion arm: a fact is a *route* to its turn."""
+    turns = [f"Speaker: turn {i}" for i in range(12)]
+    fused = fuse_units(turns[:10], ["fact bundle thirteen"], [("fact bundle thirteen", "Speaker: turn 11")], 10)
+
+    assert "Speaker: turn 11" in fused
+    assert len(fused) == 10
+
+
+def test_fusion_never_returns_the_fact_text_itself() -> None:
+    """Evidence is a substring of the verbatim turn, so facts must arrive as turns."""
+    fused = fuse_units(
+        ["Speaker: The trip was in June."],
+        ["User travelled in June"],
+        [("User travelled in June", "Speaker: The trip was in June.")],
+        10,
+    )
+    assert "User travelled in June" not in fused
+    assert "Speaker: The trip was in June." in fused
+
+
+def test_fusion_does_not_spend_a_slot_on_a_turn_it_already_returned() -> None:
+    chunk = "Speaker: alpha\nSpeaker: beta"
+    fused = fuse_units([chunk], ["facts about beta"], [("facts about beta", "Speaker: beta")], 10)
+    assert fused == [chunk]
+
+
+def test_fusion_ignores_a_fact_that_maps_to_no_known_turn() -> None:
+    fused = fuse_units(
+        ["Speaker: alpha"],
+        ["a chunk no bundle produced"],
+        [("some other bundle", "Speaker: beta")],
+        10,
+    )
+    assert fused == ["Speaker: alpha"]
+
+
+def test_fusion_orders_by_the_fused_score() -> None:
+    fused = fuse_units(
+        ["Speaker: first", "Speaker: second"],
+        ["facts about first"],
+        [("facts about first", "Speaker: first")],
+        2,
+    )
+    assert fused[0] == "Speaker: first"
+
+
+def test_the_fact_channel_indexes_one_document_per_turn(tmp_path: Path) -> None:
+    sample = _dataset()[0]
+    cache = ExtractionCache(tmp_path / "cache.jsonl", "stub")
+    keep = ["Caroline: Hello there.", "Melanie: I paint watercolours on Sundays."]
+    cache.warm(keep, stub_extractor, 2)
+
+    facts_only = InfinityDB(db_path=":memory:")
+    stats, bundles = ingest_facts(facts_only, sample, "u", cache, None, frozenset(keep))
+
+    assert stats == {"facts": 2, "documents": 2}
+    assert [turn for _bundle, turn in bundles] == keep
 
 
 def test_turn_texts_deduplicate_in_corpus_order() -> None:

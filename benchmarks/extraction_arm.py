@@ -12,6 +12,11 @@ published LoCoMo harness does:
 * **lexical** — the default path. Verbatim turns, no model, no network.
 * **hybrid** — the same turns *plus* `extractor=fn` facts, stored by the engine
   as atoms and indexed under a ``<session>::facts`` window.
+* **fused** — the same facts in a store of their own (one document per turn), so
+  they are ranked against facts rather than against turns; the two rankings are
+  fused by reciprocal rank fusion and every fused unit is returned as *the turn
+  the fact came from*. This is the displacement repair, measured rather than
+  assumed: a fact can only help here by pulling its turn into the top ``k``.
 
 Then both answer the same questions at the same `k`, and the same evidence test
 runs over what each one returned. Reported beside the win or loss: paired flips,
@@ -351,6 +356,104 @@ def ingest(
     }
 
 
+# ---------------------------------------------------------------------------
+# The fusion arm: facts in their own channel
+# ---------------------------------------------------------------------------
+
+# Reciprocal rank fusion constant, the same 60 the engine's ``dense=`` path
+# uses, so the two experiments are tuned alike and a reader can compare them.
+RRF_K = 60
+
+
+def ingest_facts(
+    db: InfinityDB,
+    sample: dict[str, Any],
+    user_id: str,
+    cache: ExtractionCache,
+    max_turns: int | None,
+    extracted_only: frozenset[str] | None,
+) -> tuple[dict[str, int], list[tuple[str, str]]]:
+    """Index the extracted facts in a store of their own, one document per turn.
+
+    This exists because of *why* the in-window arm lost: the losses were
+    displacement, not amnesia. If that diagnosis is right, the facts were not
+    bad — they were competing for the same ten slots as the turns they came
+    from. The test is therefore about placement: rank facts in a channel with
+    its own corpus statistics (so a fact is not scored against 314 turn windows
+    it does not resemble), then fuse the two rankings back to turn units.
+
+    Returns the fact counts and ``(bundle_text, source_turn_text)`` pairs, which
+    are how a returned fact chunk is mapped back to the turn it came from. The
+    mapping is by containment on the bundle text, because recall reassembles
+    chunks from stored windows and does not hand back the atom id per fact.
+    """
+    bundles: list[tuple[str, str]] = []
+    facts_added = 0
+    turns_added = 0
+    for session_key, turns, ts in extract_sessions(sample):
+        for turn in turns:
+            if max_turns is not None and turns_added >= max_turns:
+                break
+            text = f"{turn['speaker']}: {turn['text']}"
+            if extracted_only is not None and text not in extracted_only:
+                continue
+            turns_added += 1
+            raw = cache.rows.get(cache.key(text)) or []
+            facts = [str(item.get("fact", "")).strip() for item in raw]
+            facts = [fact for fact in facts if fact]
+            if not facts:
+                continue
+            bundle = "\n".join(facts)
+            db.add(
+                conversation=bundle,
+                user_id=user_id,
+                session_id=f"{user_id}_{session_key}::facts",
+                ts=ts,
+                auto_supersede=False,
+            )
+            bundles.append((bundle, text))
+            facts_added += len(facts)
+    return {"facts": facts_added, "documents": len(bundles)}, bundles
+
+
+def fuse_units(
+    turn_chunks: list[str],
+    fact_chunks: list[str],
+    bundles: list[tuple[str, str]],
+    k: int,
+    weight: float = 1.0,
+) -> list[str]:
+    """Reciprocal rank fusion of a turn ranking and a fact ranking.
+
+    Facts are fused *as their source turn*, never as their own text: the
+    evidence test is a substring of the verbatim turn, so a fact that is ranked
+    high can only help by pulling its turn into the top ``k``. That is what makes
+    this arm a test of placement rather than of extractor quality — a fact says
+    the same thing in different words and still counts, through its turn.
+
+    When a promoted turn is already inside a returned chunk, the score attaches
+    to that chunk instead of adding a duplicate item, so the arm cannot spend a
+    slot on saying the same thing twice.
+    """
+    scores: dict[str, float] = {}
+    seen: list[str] = []
+
+    def bump(unit: str, contribution: float) -> None:
+        if unit not in scores:
+            seen.append(unit)
+        scores[unit] = scores.get(unit, 0.0) + contribution
+
+    for rank, chunk in enumerate(turn_chunks):
+        bump(chunk, 1.0 / (RRF_K + rank))
+    for rank, chunk in enumerate(fact_chunks):
+        for bundle, turn in bundles:
+            if bundle and bundle in chunk:
+                host = next((c for c in turn_chunks if turn in c), turn)
+                bump(host, weight / (RRF_K + rank))
+                break
+    return sorted(seen, key=lambda unit: (-scores[unit], seen.index(unit)))[:k]
+
+
 def evidence_text_map(sample: dict[str, Any]) -> dict[str, str]:
     from locomo_local_compare import normalize_answer
 
@@ -537,26 +640,35 @@ def run(args: argparse.Namespace) -> int:
 
     lexical = InfinityDB(db_path=":memory:")
     hybrid = InfinityDB(db_path=":memory:")
+    # Third arm: facts indexed apart from the turns, fused at query time.
+    facts_only = InfinityDB(db_path=":memory:")
     cached_extractor = cache.as_extractor(extractor)
+    depth = max(args.top_k * 5, 50)
 
     questions = 0
-    hits = {"lexical": 0, "hybrid": 0}
-    coverage_hits = {"lexical": 0, "hybrid": 0}
+    hits = {"lexical": 0, "hybrid": 0, "fused": 0}
+    coverage_hits = {"lexical": 0, "hybrid": 0, "fused": 0}
     coverage_total = 0
     total = 0
     gains: list[dict[str, Any]] = []
     losses: list[dict[str, Any]] = []
+    fused_gains: list[dict[str, Any]] = []
+    fused_losses: list[dict[str, Any]] = []
     identical = 0
-    recall_ms = {"lexical": [], "hybrid": []}
+    recall_ms = {"lexical": [], "hybrid": [], "fused": []}
     ingest_stats: dict[str, dict[str, Any]] = {}
 
     for index, sample in enumerate(samples):
         user = f"xarm_{index}"
         stats_l = ingest(lexical, sample, user, None, args.max_turns, available)
         stats_h = ingest(hybrid, sample, user, cached_extractor, args.max_turns, available)
+        stats_f, bundles = ingest_facts(
+            facts_only, sample, user, cache, args.max_turns, available
+        )
         ingest_stats[f"conversation_{index}"] = {
             "lexical": {k: v for k, v in stats_l.items() if k != "now"},
             "hybrid": {k: v for k, v in stats_h.items() if k != "now"},
+            "fused": stats_f,
         }
         now = stats_l["now"]
         if now is None:
@@ -588,22 +700,54 @@ def run(args: argparse.Namespace) -> int:
                 recall_ms[arm].append((time.perf_counter() - start) * 1000.0)
                 results[arm] = [str(item.get("fact", "")) for item in payload]
 
+            start = time.perf_counter()
+            turn_rank = [
+                str(item.get("fact", ""))
+                for item in lexical.recall(
+                    query=question,
+                    n=depth,
+                    user_id=user,
+                    include_policies=False,
+                    now=now,
+                    reinforce=False,
+                ).get("results", [])
+            ]
+            fact_rank = [
+                str(item.get("fact", ""))
+                for item in facts_only.recall(
+                    query=question,
+                    n=depth,
+                    user_id=user,
+                    include_policies=False,
+                    now=now,
+                    reinforce=False,
+                ).get("results", [])
+            ]
+            results["fused"] = fuse_units(
+                turn_rank, fact_rank, bundles, args.top_k, weight=args.fuse_weight
+            )
+            recall_ms["fused"].append((time.perf_counter() - start) * 1000.0)
+
             if results["lexical"] == results["hybrid"]:
                 identical += 1
             hit_l = evidence_hit(sample, qa, results["lexical"])
             hit_h = evidence_hit(sample, qa, results["hybrid"])
-            if hit_l is None or hit_h is None:
+            hit_f = evidence_hit(sample, qa, results["fused"])
+            if hit_l is None or hit_h is None or hit_f is None:
                 continue
             total += 1
             hits["lexical"] += int(hit_l)
             hits["hybrid"] += int(hit_h)
+            hits["fused"] += int(hit_f)
 
             cov_l = coverage_hit(sample, qa, results["lexical"])
             cov_h = coverage_hit(sample, qa, results["hybrid"])
-            if cov_l is not None and cov_h is not None:
+            cov_f = coverage_hit(sample, qa, results["fused"])
+            if cov_l is not None and cov_h is not None and cov_f is not None:
                 coverage_total += 1
                 coverage_hits["lexical"] += int(cov_l)
                 coverage_hits["hybrid"] += int(cov_h)
+                coverage_hits["fused"] += int(cov_f)
 
             row = {
                 "conversation": index,
@@ -631,6 +775,29 @@ def run(args: argparse.Namespace) -> int:
                 )
                 losses.append(row)
 
+            if hit_f and not hit_l:
+                fused_gains.append({**row, "fused_hit": hit_f})
+            elif hit_l and not hit_f:
+                deep = lexical.recall(
+                    query=question,
+                    n=200,
+                    user_id=user,
+                    include_policies=False,
+                    now=now,
+                    reinforce=False,
+                ).get("results", [])
+                fused_losses.append(
+                    {
+                        **row,
+                        "fused_hit": hit_f,
+                        "evidence_present_when_unbounded": bool(
+                            evidence_hit(
+                                sample, qa, [str(item.get("fact", "")) for item in deep]
+                            )
+                        ),
+                    }
+                )
+
     if not total:
         raise SystemExit("no scorable questions: check --max-questions and --max-turns")
 
@@ -644,18 +811,25 @@ def run(args: argparse.Namespace) -> int:
         for arm in coverage_hits
     }
     delta = round(recall["hybrid"] - recall["lexical"], 2)
+    delta_fused = round(recall["fused"] - recall["lexical"], 2)
     p_value = mcnemar_exact(len(gains), len(losses))
-    gate = {
-        "required_points": GATE_POINTS,
-        "delta_points": delta,
-        "passed": delta >= GATE_POINTS,
-        "note": (
-            "the hybrid arm must beat the lexical arm by at least "
-            f"{GATE_POINTS} points of evidence recall@10 to be worth a model call "
-            "on every write; below that it ships off by default and this run is "
-            "published as a negative result"
-        ),
-    }
+    p_fused = mcnemar_exact(len(fused_gains), len(fused_losses))
+
+    def _gate(points: float) -> dict[str, Any]:
+        return {
+            "required_points": GATE_POINTS,
+            "delta_points": points,
+            "passed": points >= GATE_POINTS,
+            "note": (
+                "the best extraction arm must beat the lexical arm by at least "
+                f"{GATE_POINTS} points of evidence recall@10 to be worth a model "
+                "call on every write; below that it ships off by default and this "
+                "run is published as a negative result"
+            ),
+        }
+
+    gate = _gate(delta)
+    gate_fused = _gate(delta_fused)
 
     try:
         dataset_label = str(args.dataset.resolve().relative_to(REPO_ROOT))
@@ -682,6 +856,7 @@ def run(args: argparse.Namespace) -> int:
             "max_questions_per_conversation": args.max_questions,
             "max_turns": args.max_turns,
             "budget_tokens": None,
+            "fuse_weight": args.fuse_weight,
         },
         "cost": cost,
         "arms": {
@@ -693,11 +868,32 @@ def run(args: argparse.Namespace) -> int:
                 "recall_p95_ms": round(percentile(recall_ms["lexical"], 95), 2),
             },
             "hybrid": {
-                "description": "verbatim turns plus extractor facts",
+                "description": "verbatim turns plus extractor facts, same index",
                 "evidence_recall_at_k": recall["hybrid"],
                 "evidence_coverage_at_k": coverage["hybrid"],
                 "recall_p50_ms": round(percentile(recall_ms["hybrid"], 50), 2),
                 "recall_p95_ms": round(percentile(recall_ms["hybrid"], 95), 2),
+            },
+            "fused": {
+                "description": (
+                    "facts indexed in a channel of their own, fused with the turn "
+                    f"ranking by reciprocal rank fusion (k={RRF_K}) and returned as "
+                    "the turn each fact came from"
+                ),
+                "evidence_recall_at_k": recall["fused"],
+                "evidence_coverage_at_k": coverage["fused"],
+                "recall_p50_ms": round(percentile(recall_ms["fused"], 50), 2),
+                "recall_p95_ms": round(percentile(recall_ms["fused"], 95), 2),
+                "fused_gains": fused_gains,
+                "fused_losses": fused_losses,
+                "losses_displaced_not_lost": sum(
+                    1
+                    for row in fused_losses
+                    if row.get("evidence_present_when_unbounded")
+                ),
+                "mcnemar_exact_p": round(p_fused, 6),
+                "gate": gate_fused,
+                "depth_per_channel": depth,
             },
         },
         "questions": total,
@@ -721,6 +917,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"evidence recall@{args.top_k} on {total} questions (substring, published metric)")
     print(f"  lexical (verbatim)  {recall['lexical']:6.2f}%")
     print(f"  hybrid  (+ facts)   {recall['hybrid']:6.2f}%   delta {delta:+.2f}")
+    print(f"  fused   (own channel) {recall['fused']:5.2f}%   delta {delta_fused:+.2f}")
     if coverage_total:
         print(
             f"paraphrase-tolerant coverage@{args.top_k} on {coverage_total} questions"
@@ -728,9 +925,15 @@ def run(args: argparse.Namespace) -> int:
         )
         print(f"  lexical             {coverage['lexical']:6.2f}%")
         print(f"  hybrid              {coverage['hybrid']:6.2f}%")
-    print(f"  paired              {len(gains)} gains / {len(losses)} losses, p={p_value:.3g}")
+        print(f"  fused               {coverage['fused']:6.2f}%")
+    print(f"  paired hybrid       {len(gains)} gains / {len(losses)} losses, p={p_value:.3g}")
+    print(
+        f"  paired fused        {len(fused_gains)} gains / {len(fused_losses)} losses, "
+        f"p={p_fused:.3g}"
+    )
     print(f"  cost                {cost['calls']} calls, ~{cost['estimated_total_tokens']} tokens")
-    print(f"  gate ({GATE_POINTS} pts)        {'PASS' if gate['passed'] else 'FAIL'}")
+    best = max(delta, delta_fused)
+    print(f"  gate ({GATE_POINTS} pts)        {'PASS' if best >= GATE_POINTS else 'FAIL'}")
     return 0
 
 
@@ -743,6 +946,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-questions", type=int, default=1000, help="per conversation")
     parser.add_argument("--max-turns", type=int, default=None, help="bound a paid pilot")
     parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument(
+        "--fuse-weight",
+        type=float,
+        default=1.0,
+        help="weight of the fact channel in the fused arm (RRF is unweighted at 1.0)",
+    )
     parser.add_argument("--extractor", choices=["groq", "stub"], default="groq")
     parser.add_argument("--model", default=GROQ_MODEL)
     parser.add_argument("--base-url", default=GROQ_BASE_URL)

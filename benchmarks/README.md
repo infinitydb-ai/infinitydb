@@ -65,20 +65,29 @@ runs the whole harness with no key and no network, and its report is labelled
 ### Measured result: extraction costs recall
 
 The **gate was stated before the run**: hybrid must gain at least **2.0 points** of
-evidence recall@10 to be worth a model call on every write. It did not. Published
-metric (substring, same test as the parity gate), one LoCoMo conversation, 150
-scorable questions, `openai/gpt-oss-120b` on Groq:
+evidence recall@10 to be worth a model call on every write. It did not. Complete run
+(every turn of one LoCoMo conversation: 419 turns, 758 facts), 150 scorable
+questions, `openai/gpt-oss-120b` on Groq, published metric (substring, the same test
+the parity gate uses):
 
-| arm | evidence recall@10 | tokens/q |
-| --- | --- | --- |
-| lexical (default, 314 of the conversation's 419 turns ingested) | **66.67%** | 0 |
-| + model facts (549 facts from 314 turns) | 55.33% | ~250 in, ~35 out per write |
-| paraphrase-tolerant coverage@10 | 68.00% → 57.33% | — |
+| arm | evidence recall@10 | vs lexical | gains / losses | McNemar p |
+| --- | --- | --- | --- | --- |
+| lexical (default, verbatim turns) | **89.33%** | — | — | — |
+| + model facts, same index | 72.67% | −16.66 | 0 / 25 | 6.0e-8 |
+| facts in their own channel, fused (`k=60`) | 84.67% | −4.66 | 3 / 10 | 0.092 |
+| … at fact weight 0.25 | 86.00% | −3.33 | 4 / 9 | 0.267 |
 
-**0 questions gained, 17 lost** (exact McNemar p = 1.5e-5). Below the same harness,
-same questions, weaker model (`gpt-oss-20b`, 214 turns): 44.00% → 36.00%, 0 gains /
-12 losses, p = 5.0e-4. Raw rows: [`extraction-arm-120b.json`](extraction-arm-120b.json),
-[`extraction-arm-20b.json`](extraction-arm-20b.json).
+At `k=20` the same pattern holds with a smaller gap: lexical 93.33%, same-index
+81.33% (−12.00, 0 gains / 18 losses, p=7.6e-6), fused 91.33% (−2.00, 2/5, p=0.45).
+Paraphrase-tolerant coverage at `k=10` goes 90.67% lexical → 85.33% fused. Raw rows:
+[`extraction-arm-120b-complete.json`](extraction-arm-120b-complete.json),
+[`-complete-k20`](extraction-arm-120b-complete-k20.json),
+[`-complete-w0.25`](extraction-arm-120b-complete-w0.25.json); an earlier checkpoint on
+314 of the 419 turns is kept as [`extraction-arm-120b.json`](extraction-arm-120b.json)
+and agrees with it in direction (−11.34 at `k=10`). A weaker model
+(`gpt-oss-20b`, 214 of 419 turns, so not comparable in absolute terms)
+lost the same way: 44.00% → 36.00%, 0 gains / 12 losses, p=5.0e-4
+([rows](extraction-arm-20b.json)).
 
 Two diagnostics make it a specific result rather than a shrug:
 
@@ -89,16 +98,45 @@ from verbatim turns, which are themselves already evidence-shaped.
 at k=40 −6.67 (0 gains / 10 losses): narrower, still negative
 ([k=20](extraction-arm-120b-k20.json), [k=40](extraction-arm-120b-k40.json)).
 
-What this does not establish: the run is **partial** — Groq's free tier caps
-tokens *per day* (200k on `gpt-oss-120b`, spent at 199,668) and the harness was
-stopped at 314 of 419 turns, so absolute recall is not comparable to the 0.8480
-full-corpus rows above; only the paired delta is. One conversation, two models, one
-provider, no reader model. The honest reading: *as currently implemented*, facts are
-indexed into the same windows as turns and therefore compete with them — the
-negative result is about **where extraction output is searched**, not about whether
-an LLM can write a good fact. A follow-up that indexes facts in a separate channel
-and fuses them (as `dense=` does) is a different arm and would have to be measured
-on its own before any hybrid claim is made.
+### I checked the obvious fix: facts in their own channel
+
+The displacement diagnosis has an obvious repair — don't make facts compete for the
+turns' slots. So the harness carries a third arm: the same facts are indexed in a
+store of their own (one document per turn, so a fact is scored against facts, with
+facts' own corpus statistics), the two rankings are fused by reciprocal rank fusion
+(`k=60`, the constant the engine's `dense=` path uses), and each fused unit is
+returned as **the turn the fact came from** — never as the fact text, because the
+evidence test is a substring of the verbatim turn. That makes the arm a test of
+placement only: a fact can help solely by pulling its turn into the top 10.
+
+| arm | evidence recall@10 | vs lexical | gains / losses | McNemar p |
+| --- | --- | --- | --- | --- |
+| lexical (default) | 66.67% | — | — | — |
+| facts in the same index | 55.33% | −11.34 | 0 / 17 | 1.5e-5 |
+| facts in their own channel, fused | 64.00% | −2.67 | 2 / 6 | 0.289 |
+| … at fact weight 0.25 | 64.67% | −2.00 | 2 / 5 | 0.453 |
+
+The placement hypothesis was **mostly right and still not enough**. Separating the
+channels brings 21 of the 25 lost questions back and turns a 16.7-point loss into a
+4.7-point one, and it produces **3 genuine gains** — so a fact *can* promote a turn
+the lexical ranking missed. But the remaining deficit is real in size and only
+borderline in significance (p=0.092 at `k=10`, p=0.45 at `k=20`), and the weight
+sweep shows where it is heading: lowering the fact weight moves the arm toward the
+lexical baseline (−4.66 at 1.0/0.5, −3.33 at 0.25), and weight 0 *is* the lexical
+arm. There is no weight at which the facts pay for themselves. Raw rows:
+[complete](extraction-arm-120b-complete.json),
+[weight 0.25](extraction-arm-120b-complete-w0.25.json).
+
+What this does not establish: this is **one conversation of ten** (conversation 0,
+150 of the corpus's 1,986 questions), so 89.33% is not comparable to the 0.8480
+full-corpus row above — the claim is the *paired* delta between arms, never the
+absolute level. One provider, no reader model, and the second model's window is
+partial. Two arms, two negative results, one mechanism: model
+facts are evidence-shaped competitors for the same context slots, and the best
+placement tested here cannot make them net-positive. What a plausible third attempt
+would need is a *filter* rather than a fusion — a fact that is only admitted when it
+points at a turn the lexical ranking did not already return, so it can add routes
+and never take a slot from one.
 
 Extraction is cached to JSONL keyed by turn text *and* endpoint+model, so a re-score
 costs nothing, an interrupted run resumes, and one model's facts can never be reused

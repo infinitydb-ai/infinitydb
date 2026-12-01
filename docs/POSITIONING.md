@@ -45,13 +45,16 @@ with adjectives.
   repository, so none of it belongs in a pitch.
 - **Model-written facts are measured, and they lose.** The `extractor=` hook was
   a promise with no number behind it. It has one now, and it is negative: on one
-  LoCoMo conversation (314 of its 419 turns, 150 questions), `gpt-oss-120b` facts
-  cost **11.3 points** of evidence recall@10 (66.67% → 55.33%, 0 gains / 17
-  losses, McNemar p=1.5e-5); 15 of the 17 losses are *displacement*, not lost
+  LoCoMo conversation (419 turns, 758 facts, 150 questions), `gpt-oss-120b` facts
+  cost **16.7 points** of evidence recall@10 (89.33% → 72.67%, 0 gains / 25
+  losses, McNemar p=6e-8); 24 of the 25 losses are *displacement*, not lost
   memory — the gold turn is still retrievable at k=200. A weaker model
-  (`gpt-oss-20b`) lost 8.0 points on the same test. Extraction is off by default
-  and this result is the reason; do not pitch hybrid extraction until something
-  changes the ranking, not the extractor
+  (`gpt-oss-20b`, partial window) lost the same way. The obvious repair was then
+  measured too: facts indexed in their own channel and fused back to turns brings
+  21 of the 25 losses back and earns 3 real gains, but still lands under the
+  default (84.67% vs 89.33%, p=0.09), and weight 0 is the default — the ladder
+  shows no setting where facts pay for themselves. Extraction is off by default
+  and these two results are the reason; do not pitch hybrid extraction
   ([results](../benchmarks/README.md#hybrid-extraction-arm-the-one-arm-that-needs-a-key)).
 
 ## Claims to avoid
