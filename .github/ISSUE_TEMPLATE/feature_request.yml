@@ -1,0 +1,52 @@
+name: Feature request
+description: A capability that is missing, or an integration you need packaged
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Recall or ranking quality
+        - Performance or latency
+        - Storage backend
+        - Framework integration (please package it)
+        - MCP tools or hosts
+        - Audit, erasure or compliance
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that you cannot do today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: The API you would want to write. A 5-line sketch is enough.
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: How we would know it works
+      description: |
+        This project requires an artifact behind every claim. What would you
+        measure, on what data, and what result would count as a win? If it is a
+        packaging request, this can be "it imports after `pip install`".
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Including "did nothing" and any workaround you are using now

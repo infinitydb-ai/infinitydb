@@ -17,7 +17,7 @@ Python 3.12.3, three runs on the same machine.
 | third-party packages pulled in | **0** |
 | wheel size | **60.6 KB** (`infinitydb_ai-1.4.1-py3-none-any.whl`) |
 | cold start, spawn to valid `initialize` reply | **99–106 ms** warm cache, 263 ms on a cold page cache |
-| `tools/list` | 0.1–0.3 ms, 5,365 bytes, 13 tools |
+| `tools/list` | 0.1–0.3 ms, 5,365 bytes, 13 tools (measured at 1.4.1; the server lists 18 today, so treat the byte figure as a floor until remeasured) |
 | `add_memory` | p50 **1.9–2.3 ms**, max 10.5 ms |
 | `recall_memory` | p50 **2.0–2.3 ms**, max 5.4 ms |
 | peak RSS of the server process | **19.8 MB** |
