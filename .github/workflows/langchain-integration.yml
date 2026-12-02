@@ -1,0 +1,47 @@
+name: LangChain integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "integrations/langchain-infinitydb/**"
+      - "infinitydb/**"
+      - ".github/workflows/langchain-integration.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "integrations/langchain-infinitydb/**"
+      - "infinitydb/**"
+      - ".github/workflows/langchain-integration.yml"
+
+jobs:
+  langchain-integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/langchain-infinitydb
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the engine and the adapter
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ../.. -e ".[test]"
+
+      # Tests only count if they run against the built artifact: a missing
+      # module shows up in `pip install`, not in an `-e` checkout that happens
+      # to have the source tree on sys.path.
+      - name: Build the wheel and try it in a clean venv
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist
+          python -m venv "$RUNNER_TEMP/lc-venv"
+          "$RUNNER_TEMP/lc-venv/bin/pip" install dist/*.whl
+          "$RUNNER_TEMP/lc-venv/bin/python" -c "from langchain_infinitydb import InfinityDBChatMessageHistory, InfinityDBRetriever"
+
+      - name: Tests
+        run: pytest -q

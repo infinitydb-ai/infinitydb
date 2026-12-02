@@ -7,7 +7,7 @@ framework. Nothing here needs a key or a network call.
 | --- | --- | --- |
 | MCP hosts (Claude Code, Cursor, Windsurf, Claude Desktop) | `infinitydb.mcp_server` — **in the wheel**, 18 tools | `pip install infinitydb-ai` |
 | LangGraph | `infinitydb.integrations.langgraph` — **in the wheel** | `pip install "infinitydb-ai[langgraph]"` |
-| LangChain | `examples/langchain_integration.py` — repository | clone the repo |
+| LangChain | `integrations/langchain-infinitydb` — **its own PyPI distribution** | `pip install langchain-infinitydb` |
 | CrewAI | `examples/crewai_integration.py` — repository | clone the repo |
 | LlamaIndex | `examples/llamaindex_integration.py` — repository | clone the repo |
 | Vercel AI SDK | `examples/vercel_ai_integration.js` — repository | copy the file |
@@ -21,8 +21,8 @@ git clone https://github.com/infinitydb-ai/infinitydb.git
 cd infinitydb && pip install -e ".[dev]"
 ```
 
-If you need one of these as `pip install langchain-infinitydb` today, open an
-issue titled `package request: <framework>` — that is how the priority gets set.
+If you need one of the remaining adapters as its own distribution, open an issue
+titled `package request: <framework>` — that is how the priority gets set.
 
 ---
 
@@ -124,16 +124,40 @@ expiry/refresh and namespace prefix/suffix/depth queries.
 
 ## LangChain
 
-```python
-from examples.langchain_integration import InfinityDBLangChainMemory
-from infinitydb import InfinityDB
+Ships as `langchain-infinitydb`, in this repository at
+[`integrations/langchain-infinitydb`](../integrations/langchain-infinitydb) and
+on PyPI under that name. It provides two `langchain-core` interfaces over the
+same file: `InfinityDBChatMessageHistory` (`BaseChatMessageHistory`) and
+`InfinityDBRetriever` (`BaseRetriever`).
 
-db = InfinityDB("agent_memory.db")
-memory = InfinityDBLangChainMemory(db=db, user_id="sarah_c")
+```bash
+pip install langchain-infinitydb
 ```
 
-Compatible with LangChain chains and agents. Full chain example:
-[`examples/langchain_integration.py`](../examples/langchain_integration.py).
+```python
+from infinitydb import InfinityDB
+from langchain_infinitydb import InfinityDBChatMessageHistory, InfinityDBRetriever
+
+db = InfinityDB("agent_memory.db")
+history = InfinityDBChatMessageHistory(db, user_id="sarah_c", session_id="support-1")
+retriever = InfinityDBRetriever(db=db, user_id="sarah_c", k=6, include_proof=True)
+```
+
+With `index_messages=True` (the default) a saved message is also written through
+`add()`, so the file that replays the session also answers recall. Each
+`Document` the retriever returns carries the atom id and, with
+`include_proof=True`, a provenance record verified against the raw log.
+
+**Read this before you pin it.** `langchain_core.memory.BaseMemory` was removed
+in LangChain 1.x, so the `InfinityDBLangChainMemory` class in
+[`examples/langchain_integration.py`](../examples/langchain_integration.py) is a
+standalone adapter rather than a `BaseMemory` subclass — it cannot be passed to
+LangChain 1.x APIs, and the example is kept for the engine-side pattern it
+demonstrates. Separately, `BaseChatMessageHistory` is deprecated in
+`langchain-core` since 1.6.4 and scheduled for removal in 2.0.0, which is why the
+package pins `langchain-core>=1.6,<2`. Both facts are stated in the package
+[README](../integrations/langchain-infinitydb/README.md) rather than left for a
+user to discover. Tested against `langchain-core` 1.8.5.
 
 ## CrewAI
 

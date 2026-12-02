@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "langchain-infinitydb"
+version = "0.1.0"
+description = "LangChain chat history and retriever backed by InfinityDB: one SQLite file, no model call on the read or write path, per-fact provenance."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [{name = "InfinityDB AI", email = "team@infinitydb.ai"}]
+keywords = ["langchain", "agent-memory", "memory", "retriever", "sqlite", "provenance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "infinitydb-ai>=1.6.0",
+    # The deprecated `BaseChatMessageHistory` this package implements was marked
+    # deprecated in langchain-core 1.6.4 and is scheduled for removal in 2.0.0.
+    # Below 1.6 it exists but without the deprecation, so the floor is the
+    # version range this package was actually run against.
+    "langchain-core>=1.6,<2",
+]
+
+[project.urls]
+Homepage = "https://github.com/infinitydb-ai/infinitydb"
+Repository = "https://github.com/infinitydb-ai/infinitydb"
+Issues = "https://github.com/infinitydb-ai/infinitydb/issues"
+Documentation = "https://github.com/infinitydb-ai/infinitydb/blob/main/docs/INTEGRATIONS.md"
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/langchain_infinitydb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
