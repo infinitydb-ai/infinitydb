@@ -27,6 +27,19 @@ EMBED_DIMS = int(os.environ.get("ARENA_MEM0_EMBED_DIMS", "1024"))
 
 class Mem0System(BaseSystem):
     name = "mem0"
+    #: What ``Memory.add(infer=...)`` receives. ``mem0_llm`` flips this to True.
+    INFER = False
+
+    def _llm_config(self) -> dict:
+        """mem0's config schema demands an LLM entry even when none is called."""
+        return {
+            "provider": "ollama",
+            "config": {
+                "model": "unused-infer-false",
+                "ollama_base_url": "http://127.0.0.1:1",
+                "temperature": 0,
+            },
+        }
 
     def _reset(self) -> None:
         path = os.path.join(self.workdir, "qdrant")
@@ -35,14 +48,7 @@ class Mem0System(BaseSystem):
         from mem0 import Memory
 
         config = {
-            "llm": {
-                "provider": "ollama",
-                "config": {
-                    "model": "unused-infer-false",
-                    "ollama_base_url": "http://127.0.0.1:1",
-                    "temperature": 0,
-                },
-            },
+            "llm": self._llm_config(),
             "embedder": {
                 "provider": "fastembed",
                 "config": {"model": EMBED_MODEL},
@@ -71,7 +77,7 @@ class Mem0System(BaseSystem):
             self.memory.add(
                 [{"role": "user", "content": f"[{day}] {turn_line(turn)}"}],
                 user_id=self.user_id,
-                infer=False,
+                infer=self.INFER,
                 metadata={"speaker": turn.speaker, "dia_id": turn.dia_id},
             )
             self._now = max(self._now, turn.ts)

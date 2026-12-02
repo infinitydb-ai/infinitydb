@@ -98,6 +98,7 @@ What a technical diligence team will ask, and where the answer lives:
 | Does it need an LLM or a vector DB? | No: zero dependencies, SQLite only |
 | What is the cost per 1,000 memories? | ingest 11 s for 10 conversations vs 544 s for mem0 on the same host |
 | How does it compare with Zep/TencentDB? | not measured — say so, and offer to run it with access |
+| And mem0 with its LLM mode on? | blocked, measured: one `add()` needs ~9,211 tokens against an 8,000 TPM free-tier ceiling (413 on the first call); ~54M tokens for the corpus. Adapter shipped: `benchmarks/arena/systems/mem0_llm_system.py` |
 | Is the memory auditable/private? | per-fact SHA-256 proof, local-first, no external calls |
 | What is the moat? | deterministic extraction + turn-window retrieval + provenance, none of which needs a model provider |
 

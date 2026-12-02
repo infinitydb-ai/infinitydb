@@ -56,6 +56,19 @@ date grounding is what makes temporal questions answerable later.
 for ten conversations with `infer=False`; with inference it is far more, and it
 is the reason mem0's published numbers are not comparable to ours.
 
+**How much, measured, and why the row is still missing.** The arena now ships a
+`mem0_llm` adapter (`benchmarks/arena/systems/mem0_llm_system.py`) so that mode
+can be scored on the same dataset with the same scorer. It cannot run on a
+free-tier key, and that is a measurement rather than an excuse: with the OpenAI
+client stubbed, the request mem0 2.2.1 builds for **one** turn is 35,247
+characters (~8,811 tokens) — a fixed ~8,784-token instruction block plus ~26.7
+per turn — against an advertised `x-ratelimit-limit-tokens: 8000`, so the first
+call returns `413 ... Limit 8000, Requested 8031`. All ten conversations would
+cost ~54M tokens (~271 days at 200k/day), and mem0 makes a second call per turn
+for linking. The row needs a ceiling above ~9.2k tokens per minute (paid tier or
+a local model); the adapter prints that arithmetic instead of failing 419 times.
+No h2h score is claimed for this mode.
+
 ## 2. Graphiti 0.31.2 (Zep) — bi-temporal graph
 
 **Write path** (`graphiti.py`, `add_episode` l.1334): an LLM extracts entities

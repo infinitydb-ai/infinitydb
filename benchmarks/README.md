@@ -712,8 +712,11 @@ The costs, stated rather than buried:
   reranker alone.
 - **Scope.** Still one dataset, one machine, retrieval proxies only, heuristics
   and a model chosen on this data. No independent reproduction. The `mem0_nollm`
-  row is Mem0 without an LLM; Mem0 with LLM extraction remains unmeasured here
-  because this host has no Ollama.
+  row is Mem0 without an LLM. Mem0 with LLM extraction is **blocked, with the
+  reason measured**: its extraction prompt is ~8,811 tokens for a single turn
+  against an 8,000-token-per-minute free-tier ceiling (HTTP 413 on the first
+  call), and the ten-conversation corpus would cost ~54M tokens. Adapter and
+  preflight: `benchmarks/arena/systems/mem0_llm_system.py`.
 
 Reproduce the winning row (downloads two small models on first run):
 
