@@ -41,6 +41,20 @@ infinitydb doctor
 
 > **The PyPI name is `infinitydb-ai`.** `pip install infinitydb` installs an unrelated project by a different author. The npm package is `infinitydb`.
 
+## Prove the deletion story in one command
+
+The claim that matters here is checkable, so check it before reading anything else:
+
+```bash
+pip install "infinitydb-ai[crypto]"
+infinitydb-erase-demo
+```
+
+It stores facts for two people, backs the store up, erases one of them, restores
+the backup over the live files, and shows the erased person is still gone — then
+verifies the receipt in a subprocess where `cryptography` cannot be imported. Six
+steps, no network, no key of yours. Exit code 0 means all six held.
+
 ## Give an agent memory in one command
 
 InfinityDB is an MCP server first. Claude Code, Cursor, Windsurf and any MCP host get local long-term memory with no clone, no API key and no service to run.

@@ -50,6 +50,12 @@ from infinitydb.erasure import verify_receipt
 verify_receipt(receipt)             # {"verified": True, "reason": "", "entries": 1}
 ```
 
+Run the whole sequence yourself, including the restore, in one command:
+
+```bash
+python -m infinitydb.erase_demo     # needs: pip install "infinitydb-ai[crypto]"
+```
+
 Ship `erasures.jsonl` wherever the backups go. It is a plain text file with no
 key material in it, and it is the only thing that has to outlive a restore.
 

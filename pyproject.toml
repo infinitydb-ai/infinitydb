@@ -27,6 +27,7 @@ infinitydb-demo = "infinitydb.demo:main"
 infinitydb-audit = "infinitydb.audit:main"
 infinitydb-migrate = "infinitydb.migrate:main"
 infinitydb-evidence = "infinitydb.evidence:main"
+infinitydb-erase-demo = "infinitydb.erase_demo:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6", "langgraph-checkpoint>=2.0", "cryptography>=42.0.0"]
