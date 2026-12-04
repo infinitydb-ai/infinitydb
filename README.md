@@ -4,6 +4,8 @@
 
 <h1 align="center">InfinityDB</h1>
 
+<!-- mcp-name: io.github.infinitydb-ai/infinitydb -->
+
 <p align="center"><b>Agent memory you can prove: what it stored, which source sentence it came from, and that a deletion actually happened — one SQLite file, zero runtime dependencies, no model call on the write or read path.</b></p>
 
 <p align="center">

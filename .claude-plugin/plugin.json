@@ -1,0 +1,23 @@
+{
+  "name": "infinitydb",
+  "displayName": "InfinityDB",
+  "version": "1.6.0",
+  "description": "Agent memory you can audit: a local SQLite store with per-fact provenance, a verifiable export, and erasure receipts that survive a backup restore.",
+  "author": {
+    "name": "InfinityDB AI",
+    "email": "team@infinitydb.ai",
+    "url": "https://github.com/infinitydb-ai/infinitydb"
+  },
+  "homepage": "https://github.com/infinitydb-ai/infinitydb#readme",
+  "repository": "https://github.com/infinitydb-ai/infinitydb",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "agent-memory",
+    "mcp",
+    "audit",
+    "erasure",
+    "gdpr"
+  ],
+  "skills": ["./skills/"]
+}

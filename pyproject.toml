@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "infinitydb-ai"
 version = "1.6.0"
-description = "InfinityDB - High-performance open-source agent memory engine"
+description = "Agent memory you can audit: per-fact provenance, verifiable export, and erasure receipts that survive a restore."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -20,6 +20,9 @@ Issues = "https://github.com/infinitydb-ai/infinitydb/issues"
 [project.scripts]
 infinitydb = "infinitydb.cli:main"
 infinitydb-mcp = "infinitydb.mcp_server:main"
+# Same entry point under the package name, so `uvx infinitydb-ai` starts the MCP
+# server without arguments. The MCP Registry runs a PyPI package that way.
+infinitydb-ai = "infinitydb.mcp_server:main"
 infinitydb-demo = "infinitydb.demo:main"
 infinitydb-audit = "infinitydb.audit:main"
 infinitydb-migrate = "infinitydb.migrate:main"
