@@ -31,6 +31,7 @@ Start here, then follow the one page that matches what you are doing.
 | [Storage](STORAGE.md) | SQLite and PostgreSQL + pgvector, tenancy, RLS |
 | [Audit and erasure](AUDIT.md) | Bundle format, threat model, deletion receipts |
 | [Receipt spec](RECEIPT-SPEC.md) | The erasure receipt format, normative, pinned by a conformance test |
+| [Attestation pack](ATTESTATION.md) | The one-event deliverable you hand an auditor, and what it refuses to claim |
 | [Migration](MIGRATE.md) | mem0 and chat-log import |
 | [Format](FORMAT.md) | The on-disk contract and its upgrade path |
 
