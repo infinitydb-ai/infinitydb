@@ -42,7 +42,27 @@ from typing import Any
 
 RECEIPT_VERSION = "oams-erasure-receipt/1.0"
 
+# The field sets are normative: docs/RECEIPT-SPEC.md, pinned by
+# tests/test_receipt_conformance.py. Renaming one here without a new
+# RECEIPT_VERSION breaks every verifier that was written against the spec.
 _ENTRY_KEYS = ("seq", "prev", "ts", "tenant_id", "user_id", "key_fingerprint", "reason")
+_RECEIPT_KEYS = (
+    "receipt_version",
+    "issued_at",
+    "tenant_id",
+    "user_id",
+    "key_fingerprint",
+    "revoked_at",
+    "ledger_seq",
+    "ledger_head",
+    "ledger_anchor",
+    "key_existed",
+    "key_present_now",
+    "atoms",
+    "atoms_readable",
+    "entries",
+    "digest",
+)
 
 
 class ErasureLedgerError(RuntimeError):
@@ -357,11 +377,25 @@ def verify_receipt(
 ) -> dict[str, Any]:
     """Check a receipt with no key, no database, and no vendor.
 
+    Implements ``docs/RECEIPT-SPEC.md`` §5 in order: version, completeness,
+    digest, entries, entity binding, sequence, entry hashes, head, key gone,
+    atoms unreadable, then the optional anchor.
+
     ``anchor`` is the head you published when the erasure happened. Passing it
     is what makes the check meaningful against a party who could rewrite the
     ledger; without it the receipt is self-consistent and the caller is trusting
     whoever produced it.
     """
+    version = receipt.get("receipt_version")
+    if version != RECEIPT_VERSION:
+        return {
+            "verified": False,
+            "reason": f"unknown receipt version {version!r}; expected {RECEIPT_VERSION}",
+        }
+    missing = [field for field in _RECEIPT_KEYS if field not in receipt]
+    if missing:
+        return {"verified": False, "reason": f"receipt is missing {', '.join(missing)}"}
+
     body = {key: value for key, value in receipt.items() if key != "digest"}
     if _sha256(_canonical(body)) != receipt.get("digest"):
         return {"verified": False, "reason": "receipt digest does not match its content"}
@@ -374,6 +408,12 @@ def verify_receipt(
     user_id = receipt.get("user_id")
     previous_seq = 0
     for item in entries:
+        absent = [field for field in (*_ENTRY_KEYS, "entry_hash") if field not in item]
+        if absent:
+            return {
+                "verified": False,
+                "reason": f"ledger entry {item.get('seq')} is missing {', '.join(absent)}",
+            }
         if item.get("tenant_id") != tenant_id or item.get("user_id") != user_id:
             return {"verified": False, "reason": "receipt mixes entities"}
         if not isinstance(item.get("seq"), int) or item["seq"] <= previous_seq:

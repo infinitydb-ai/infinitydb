@@ -20,6 +20,7 @@ Start here, then follow the one page that matches what you are doing.
 | [Objections](OBJECTIONS.md) | The questions this project cannot answer |
 | [Benchmark integrity](BENCHMARK_INTEGRITY_AUDIT.md) | What was retracted and why |
 | [Spec conformance](SPEC_CONFORMANCE.md) | Each brief clause, including the unbuilt ones |
+| [Compliance mapping](COMPLIANCE.md) | EU AI Act Articles 12/19/26 and GDPR Article 17 mapped to the shipped primitives, with what is not covered |
 | [Benchmarks](../benchmarks/README.md) | Method, raw rows, negative results |
 
 ## Running it
@@ -29,6 +30,7 @@ Start here, then follow the one page that matches what you are doing.
 | [Deployment](DEPLOYMENT.md) | Durability, containers, Fly.io, crypto mode, health checks |
 | [Storage](STORAGE.md) | SQLite and PostgreSQL + pgvector, tenancy, RLS |
 | [Audit and erasure](AUDIT.md) | Bundle format, threat model, deletion receipts |
+| [Receipt spec](RECEIPT-SPEC.md) | The erasure receipt format, normative, pinned by a conformance test |
 | [Migration](MIGRATE.md) | mem0 and chat-log import |
 | [Format](FORMAT.md) | The on-disk contract and its upgrade path |
 

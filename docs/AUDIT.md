@@ -122,6 +122,11 @@ receipt itself was not edited after the fact.
 `erase_with_receipt` refuses without `confirm=True` — the same guard the MCP
 `forget` tool uses.
 
+The durable variant — write-ahead revocation, key destruction, offline receipt —
+is `docs/ERASURE.md`; its wire format is normative and versioned in
+[RECEIPT-SPEC.md](RECEIPT-SPEC.md), and `tests/test_receipt_conformance.py` fails
+if the code and the spec drift apart.
+
 ## Measured cost
 
 `python scripts/measure_audit.py` — raw output in [`audit_cost.json`](audit_cost.json).

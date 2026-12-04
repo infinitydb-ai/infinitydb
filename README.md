@@ -4,7 +4,7 @@
 
 <h1 align="center">InfinityDB</h1>
 
-<p align="center"><b>Agent memory that runs inside your process: one SQLite file, zero runtime dependencies, no model call on the write or read path.</b></p>
+<p align="center"><b>Agent memory you can prove: what it stored, which source sentence it came from, and that a deletion actually happened — one SQLite file, zero runtime dependencies, no model call on the write or read path.</b></p>
 
 <p align="center">
   <a href="https://github.com/infinitydb-ai/infinitydb/actions/workflows/tests.yml"><img src="https://github.com/infinitydb-ai/infinitydb/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
@@ -27,6 +27,8 @@
 Most memory layers call a model to decide what to remember, embed everything into an opaque vector pile, and send your transcripts to a vendor. That means a per-write bill, a network dependency, latency you cannot control, and no way to prove what was stored or deleted.
 
 InfinityDB takes the other path. Facts are extracted by local rules, ranked by a lexical index with importance and time decay, and every fact carries a hash chain back to the exact source text. Nothing leaves the machine, and the default install has no third-party dependencies at all.
+
+That same chain is what makes the store answerable to someone who does not trust you: an export that a third party can verify offline, and a deletion receipt that proves an erasure survives a backup restore. Both are checked with no key, no database and no access to your machine — [docs/AUDIT.md](docs/AUDIT.md), format in [docs/RECEIPT-SPEC.md](docs/RECEIPT-SPEC.md).
 
 ## Install
 
@@ -167,6 +169,7 @@ infinitydb-evidence --with-arena     # recompute the benchmark table too
 | [MCP server](docs/MCP_SERVER.md) | Host config, scopes, transcript capture |
 | [Integrations](docs/INTEGRATIONS.md) | LangGraph, LangChain, CrewAI, LlamaIndex, Vercel AI SDK |
 | [Audit & provenance](docs/AUDIT.md) | Bundle format, threat model, erasure receipts |
+| [Receipt spec](docs/RECEIPT-SPEC.md) | The erasure receipt format, normative, with a conformance suite |
 | [Storage](docs/STORAGE.md) | SQLite and PostgreSQL backends, tenancy |
 | [Deployment](docs/DEPLOYMENT.md) | Docker, Fly.io, REST endpoints, crypto mode |
 | [Migration](docs/MIGRATE.md) | mem0 and chat-log import |
