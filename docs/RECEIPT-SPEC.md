@@ -171,3 +171,24 @@ with the standard library only — no `cryptography`, no keyring file, no databa
 
 An implementation that renames `ledger_head` to `head` fails four of them. That
 is the point: the format is a contract with the auditor, not an internal detail.
+
+### 8.1 An independent verifier, and vectors as data
+
+The suite above proves that the *producer* agrees with this document. It does not
+help someone who does not trust the producer, so the format also ships as two
+artefacts that stand on their own, in [`conformance/`](../conformance/README.md):
+
+- **`conformance/verify.py`** — a second implementation of §5, standard library
+  only, that imports nothing from `infinitydb` and can be copied into another
+  repository unchanged. Exit codes: `0` verified, `1` refused, `2` not a receipt.
+- **`conformance/vectors/*.json`** — 17 complete receipts, each a way one can be
+  wrong (renamed field, dropped field, unknown version, edited entry, mixed
+  entities, non-increasing seq, rewritten ledger behind a published anchor, and
+  so on), with a manifest stating the verdict each must produce.
+
+`tests/test_conformance_vectors.py` runs **both** implementations over every
+vector and fails when they disagree, and `make_vectors.py --check` fails when the
+committed vectors are not what the generator produces — so a vector cannot be
+quietly edited to make a broken verifier pass. Compare `verified` and exit codes
+across implementations, never the reason prose: §5 fixes the verdict, not the
+wording.

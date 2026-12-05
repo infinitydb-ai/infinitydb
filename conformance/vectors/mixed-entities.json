@@ -1,0 +1,41 @@
+{
+  "atoms": 4,
+  "atoms_readable": 0,
+  "digest": "23528638a4571e9f2873f1f97848ea8e9f432961e1769cc4b8e8f0140c8779ae",
+  "entries": [
+    {
+      "entry_hash": "26b1d1998ba242490ddde9dd27c259ec63e9db8bbc2483f3dd92677ffc78f598",
+      "key_fingerprint": "ab12cd34ef567890",
+      "prev": "",
+      "reason": "dsar",
+      "seq": 1,
+      "tenant_id": "acme",
+      "ts": 1700003600.0,
+      "user_id": "alice"
+    },
+    {
+      "entry_hash": "8ea71ad5b3683868630244e46fe9baf9589a4a812458ba55df5fbe881546a131",
+      "key_fingerprint": "ab12cd34ef567890",
+      "prev": "26b1d1998ba242490ddde9dd27c259ec63e9db8bbc2483f3dd92677ffc78f598",
+      "reason": "dsar-followup",
+      "seq": 2,
+      "tenant_id": "acme",
+      "ts": 1700007200.0,
+      "user_id": "bob"
+    }
+  ],
+  "issued_at": 1700000000.0,
+  "key_existed": true,
+  "key_fingerprint": "ab12cd34ef567890",
+  "key_present_now": false,
+  "ledger_anchor": {
+    "count": 2,
+    "head": "8ea71ad5b3683868630244e46fe9baf9589a4a812458ba55df5fbe881546a131"
+  },
+  "ledger_head": "8ea71ad5b3683868630244e46fe9baf9589a4a812458ba55df5fbe881546a131",
+  "ledger_seq": 2,
+  "receipt_version": "oams-erasure-receipt/1.0",
+  "revoked_at": 1700007200.0,
+  "tenant_id": "acme",
+  "user_id": "alice"
+}

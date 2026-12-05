@@ -31,6 +31,8 @@ Start here, then follow the one page that matches what you are doing.
 | [Storage](STORAGE.md) | SQLite and PostgreSQL + pgvector, tenancy, RLS |
 | [Audit and erasure](AUDIT.md) | Bundle format, threat model, deletion receipts |
 | [Receipt spec](RECEIPT-SPEC.md) | The erasure receipt format, normative, pinned by a conformance test |
+| [Conformance](../conformance/README.md) | An independent receipt verifier with no dependency on InfinityDB, and 17 vectors two implementations must agree on |
+| [Dependencies](DEPENDENCIES.md) | Zero runtime dependencies in the default install, and the licence of every optional extra |
 | [Attestation pack](ATTESTATION.md) | The one-event deliverable you hand an auditor, and what it refuses to claim |
 | [Retention](RETENTION.md) | Forgetting as an approved plan: plan hash, hash-chained journal, and what it does not protect |
 | [Migration](MIGRATE.md) | mem0 and chat-log import |

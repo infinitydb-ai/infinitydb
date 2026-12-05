@@ -186,6 +186,7 @@ infinitydb-evidence --with-arena     # recompute the benchmark table too
 | [Integrations](docs/INTEGRATIONS.md) | LangGraph, LangChain, CrewAI, LlamaIndex, Vercel AI SDK |
 | [Audit & provenance](docs/AUDIT.md) | Bundle format, threat model, erasure receipts |
 | [Receipt spec](docs/RECEIPT-SPEC.md) | The erasure receipt format, normative, with a conformance suite |
+| [Conformance](conformance/README.md) | Verify a receipt with no dependency on InfinityDB: one file, 17 vectors |
 | [Storage](docs/STORAGE.md) | SQLite and PostgreSQL backends, tenancy |
 | [Deployment](docs/DEPLOYMENT.md) | Docker, Fly.io, REST endpoints, crypto mode |
 | [Migration](docs/MIGRATE.md) | mem0 and chat-log import |

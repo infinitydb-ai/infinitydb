@@ -68,3 +68,26 @@ is a short phrase naming the surface (`feat(engine)`, `fix(mcp)`, `docs(bench)`)
 
 Contributions are accepted under Apache 2.0. By opening a pull request you agree
 to license your contribution under those terms.
+
+## Sign-off (DCO) and why it exists here
+
+Every commit needs a `Signed-off-by` line, added for you by `git commit -s`:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+The [Developer Certificate of Origin 1.1](https://developercertificate.org/) is a
+one-sentence statement that you wrote the change, or have the right to submit it,
+and that it may be distributed under this project's licence. It is not a copyright
+assignment and it changes nothing about how you use your own work.
+
+The reason is narrow and practical: this repository is offered to companies who
+run technical and legal diligence on it, and the first legal question is whether
+every line has a traceable right to be here. A sign-off trail answers it; a
+missing one turns into an audit of the commit history by someone being paid by
+the hour. If a contribution arrives without a sign-off, a maintainer will ask for
+one before merging rather than relicense it on the author's behalf.
+
+Commits made by automation must carry the sign-off of the person responsible for
+the automation, not the tool's name.

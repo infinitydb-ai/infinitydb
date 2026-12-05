@@ -22,6 +22,18 @@ printf 'sqlite: '; "$PY" -c "import sqlite3; print(sqlite3.sqlite_version)"
 step "unit tests"
 "$PY" -m pytest -q tests || FAILED=1
 
+step "dependency surface (what a buyer inherits)"
+"$PY" scripts/license_audit.py --check || FAILED=1
+
+step "receipt conformance (independent verifier, no infinitydb import)"
+"$PY" conformance/make_vectors.py --check || FAILED=1
+"$PY" conformance/verify.py conformance/vectors/valid-single.json || FAILED=1
+"$PY" conformance/verify.py conformance/vectors/unknown-version.json >/dev/null 2>&1
+if [ "$?" -ne 1 ]; then
+  echo 'FAIL: the verifier accepted an unknown receipt version'
+  FAILED=1
+fi
+
 step "engine smoke (no model, no key)"
 "$PY" - <<'SMOKE' || FAILED=1
 from infinitydb.core.engine import InfinityDB
