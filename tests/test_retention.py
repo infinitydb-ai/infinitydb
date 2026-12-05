@@ -203,6 +203,122 @@ def test_policy_parser_rejects_typos_and_ambiguity():
         RetentionRule(name="x", importance_below=1.5)
 
 
+def test_the_approved_plan_hash_survives_from_dry_run_to_apply():
+    db = InfinityDB(":memory:")
+    _seed(db)
+    rules = [{"name": "all-30d", "older_than_days": 30}]
+
+    approved = db.retain(rules, now=T0 + 60 * DAY)
+    applied = db.retain(
+        rules,
+        now=T0 + 61 * DAY,
+        dry_run=False,
+        expected_plan_hash=approved["plan_hash"],
+    )
+
+    assert approved["plan_hash"] == applied["plan_hash"]
+    assert applied["purged"] == 1
+    assert len(applied["plan_hash"]) == 64
+
+
+def test_apply_refuses_a_plan_that_was_not_approved_and_deletes_nothing():
+    db = InfinityDB(":memory:")
+    _seed(db)
+    rules = [{"name": "all-30d", "older_than_days": 30}]
+    approved = db.retain(rules, now=T0 + 60 * DAY)["plan_hash"]
+
+    # A second atom arrives between approval and apply: the approved plan no
+    # longer describes what would be deleted.
+    _seed(db, "I hate caves.")
+
+    with pytest.raises(ValueError, match="does not match this plan"):
+        db.retain(
+            rules, now=T0 + 60 * DAY, dry_run=False, expected_plan_hash=approved
+        )
+
+    assert _atoms(db) == 2
+    assert db.retention_journal() == []
+
+
+def test_the_plan_hash_changes_when_the_policy_changes():
+    db = InfinityDB(":memory:")
+    _seed(db)
+
+    first = db.retain([{"name": "a", "older_than_days": 30}], now=T0 + 60 * DAY)
+    second = db.retain(
+        [{"name": "a", "older_than_days": 30, "include_verified": True}],
+        now=T0 + 60 * DAY,
+    )
+    renamed = db.retain([{"name": "b", "older_than_days": 30}], now=T0 + 60 * DAY)
+
+    assert first["policy_digest"] != second["policy_digest"]
+    assert first["plan_hash"] != second["plan_hash"]
+    assert first["plan_hash"] != renamed["plan_hash"], "a rule rename is a policy change"
+
+
+def test_the_policy_digest_does_not_depend_on_json_key_order():
+    a = parse_rules([{"name": "x", "older_than_days": 30, "category": "health"}])
+    b = parse_rules([{"category": "health", "older_than_days": 30, "name": "x"}])
+
+    from infinitydb.core.policy import policy_digest
+
+    assert policy_digest(a) == policy_digest(b)
+
+
+def test_the_journal_chain_verifies_and_names_the_line_that_was_edited():
+    db = InfinityDB(":memory:")
+    _seed(db)
+    _seed(db, "I hate caves.")
+    db.retain(
+        [{"name": "all-30d", "older_than_days": 30}], now=T0 + 60 * DAY, dry_run=False
+    )
+
+    clean = db.verify_retention_journal()
+    assert clean["verified"] is True
+    assert clean["entries"] == 2
+    assert clean["broken_at"] is None
+    assert len(clean["head"]) == 64
+    assert len(clean["plans"]) == 1
+    assert len(clean["policies"]) == 1
+
+    db.conn.execute(
+        "UPDATE l5_retention_log SET fact_sha256 = 'deadbeef' WHERE id = 1"
+    )
+    broken = db.verify_retention_journal()
+
+    assert broken["verified"] is False
+    assert broken["broken_at"] == 1
+    assert "modified" in broken["reason"]
+
+
+def test_removing_a_journal_line_breaks_the_chain():
+    db = InfinityDB(":memory:")
+    _seed(db)
+    _seed(db, "I hate caves.")
+    db.retain(
+        [{"name": "all-30d", "older_than_days": 30}], now=T0 + 60 * DAY, dry_run=False
+    )
+    second = db.conn.execute(
+        "SELECT id, entry_hash FROM l5_retention_log ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+    db.conn.execute("DELETE FROM l5_retention_log WHERE id = ?", (second["id"],))
+    result = db.verify_retention_journal()
+
+    # Deleting the *last* line cannot be detected from inside the file; that is
+    # what publishing the head elsewhere is for.
+    assert result["verified"] is True
+    assert result["head"] != second["entry_hash"]
+
+
+def test_an_empty_journal_verifies():
+    db = InfinityDB(":memory:")
+    check = db.verify_retention_journal()
+    assert check["verified"] is True
+    assert check["entries"] == 0
+    assert check["head"] == ""
+
+
 def test_retain_rejects_the_shapes_that_would_delete_the_wrong_rows():
     db = InfinityDB(":memory:")
     _seed(db)

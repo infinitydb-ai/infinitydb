@@ -32,6 +32,7 @@ Start here, then follow the one page that matches what you are doing.
 | [Audit and erasure](AUDIT.md) | Bundle format, threat model, deletion receipts |
 | [Receipt spec](RECEIPT-SPEC.md) | The erasure receipt format, normative, pinned by a conformance test |
 | [Attestation pack](ATTESTATION.md) | The one-event deliverable you hand an auditor, and what it refuses to claim |
+| [Retention](RETENTION.md) | Forgetting as an approved plan: plan hash, hash-chained journal, and what it does not protect |
 | [Migration](MIGRATE.md) | mem0 and chat-log import |
 | [Format](FORMAT.md) | The on-disk contract and its upgrade path |
 
@@ -54,7 +55,7 @@ L1 ATOM FACTS     -> Extracted atomic facts with SQLite FTS5 keyword index
 L2 EPISODE GRAPH  -> Causal & temporal relationships ("X happened because Y") with Mermaid export
 L3 PERSONA DNA    -> Dynamic user identity profile with automated conflict resolution
 L4 POLICY ENGINE  -> Enterprise compliance rules, security policies, and tool SOPs
-L5 FORGETTING     -> Ebbinghaus forgetting curve decay with reinforcement
+L5 FORGETTING     -> Ebbinghaus decay with reinforcement, plus a retention policy whose purge is plan-approved and journalled in a hash chain
 L6 PROOF CHAIN    -> Cryptographic SHA-256 provenance linking every atom back to exact L0 raw text
 ```
 

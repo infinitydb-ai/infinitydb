@@ -34,7 +34,7 @@ from infinitydb.core.consolidation import (
 from infinitydb.core.consolidation import stability_days as consolidation_stability_days
 from infinitydb import format as format_contract
 from infinitydb.core.layout import build_context, order_by_zone
-from infinitydb.core.policy import parse_rules
+from infinitydb.core.policy import chain_hash, parse_rules, plan_digest, policy_digest
 from infinitydb.hlc import HybridClock
 from infinitydb.storage.engine import open_engine_store
 
@@ -45,6 +45,23 @@ _INFERRED_STABILITY_FACTOR = 0.4
 def normalise_vector(vector: list[float]) -> list[float]:
     norm = math.sqrt(sum(value * value for value in vector)) or 1.0
     return [value / norm for value in vector]
+
+
+def _retention_entry_payload(row: Any) -> dict[str, Any]:
+    """The exact body a journal row's hash covers. Write and verify share it."""
+    return {
+        "rule": row["rule"],
+        "atom_id": row["atom_id"],
+        "user_id": row["user_id"],
+        "category": row["category"],
+        "epistemic": row["epistemic"],
+        "importance": float(row["importance"]),
+        "atom_ts": float(row["atom_ts"]),
+        "fact_sha256": row["fact_sha256"],
+        "recorded_at": float(row["recorded_at"]),
+        "plan_hash": row["plan_hash"],
+        "policy_digest": row["policy_digest"],
+    }
 
 
 def _row_field(row: Any, name: str, default: Any = None) -> Any:
@@ -710,6 +727,12 @@ class InfinityDB:
             -- was removed. Deliberately not the fact itself — a journal that
             -- kept a copy of what was forgotten would defeat the purge. The
             -- row is the audit trail, not the memory.
+            --
+            -- Rows are hash-chained: ``entry_hash`` covers the row's fields and
+            -- the previous row's hash, so editing or removing a line breaks
+            -- every link after it. ``plan_hash`` binds the line to the exact
+            -- plan a human approved, and ``policy_digest`` to the policy text
+            -- that was in force, so neither can be re-described later.
             CREATE TABLE IF NOT EXISTS l5_retention_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 rule TEXT NOT NULL,
@@ -720,7 +743,11 @@ class InfinityDB:
                 importance REAL NOT NULL,
                 atom_ts REAL NOT NULL,
                 fact_sha256 TEXT NOT NULL,
-                recorded_at REAL NOT NULL
+                recorded_at REAL NOT NULL,
+                plan_hash TEXT NOT NULL DEFAULT '',
+                policy_digest TEXT NOT NULL DEFAULT '',
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_l5_retention_user
                 ON l5_retention_log(user_id, recorded_at);
@@ -3675,6 +3702,7 @@ class InfinityDB:
         dry_run: bool = True,
         now: float | None = None,
         sample_size: int = 10,
+        expected_plan_hash: str | None = None,
     ) -> dict[str, Any]:
         """Evaluate a retention policy against L1 atoms, and optionally apply it.
 
@@ -3712,6 +3740,10 @@ class InfinityDB:
             isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now))
         ):
             raise ValueError("now must be a finite Unix timestamp or None")
+        if expected_plan_hash is not None and (
+            not isinstance(expected_plan_hash, str) or len(expected_plan_hash) != 64
+        ):
+            raise ValueError("expected_plan_hash must be a 64-character hex digest or None")
         parsed = parse_rules(rules)
         moment = float(now) if now is not None else time.time()
 
@@ -3771,6 +3803,16 @@ class InfinityDB:
                 per_rule[matched_rule] += 1
                 selections.append((atom, matched_rule))
 
+        policy_hash = policy_digest(parsed)
+        plan = plan_digest(
+            parsed, user_id, [(rule_name, atom["id"]) for atom, rule_name in selections]
+        )
+        if expected_plan_hash is not None and expected_plan_hash != plan:
+            raise ValueError(
+                f"approved plan {expected_plan_hash} does not match this plan {plan}; "
+                "nothing was deleted — re-run the dry run and approve the new hash"
+            )
+
         purged = 0
         journalled = 0
         if not dry_run and selections:
@@ -3802,12 +3844,27 @@ class InfinityDB:
                     purged += self.conn.execute(
                         f"DELETE FROM l1_atoms WHERE id IN ({placeholders})", chunk
                     ).rowcount
-                self.conn.executemany(
-                    """INSERT INTO l5_retention_log
-                       (rule, atom_id, user_id, category, epistemic, importance,
-                        atom_ts, fact_sha256, recorded_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    [
+                last = self.conn.execute(
+                    "SELECT entry_hash FROM l5_retention_log ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                previous = (last["entry_hash"] if last else "") or ""
+                chain: list[tuple[Any, ...]] = []
+                for atom, rule_name in selections:
+                    body = {
+                        "rule": rule_name,
+                        "atom_id": atom["id"],
+                        "user_id": atom["user_id"],
+                        "category": atom["category"],
+                        "epistemic": atom["epistemic"],
+                        "importance": float(atom["importance"]),
+                        "atom_ts": float(atom["ts"]),
+                        "fact_sha256": self._sha256(str(atom["fact"])),
+                        "recorded_at": moment,
+                        "plan_hash": plan,
+                        "policy_digest": policy_hash,
+                    }
+                    entry_hash = chain_hash(previous, body)
+                    chain.append(
                         (
                             rule_name,
                             atom["id"],
@@ -3816,11 +3873,22 @@ class InfinityDB:
                             atom["epistemic"],
                             float(atom["importance"]),
                             float(atom["ts"]),
-                            self._sha256(str(atom["fact"])),
+                            body["fact_sha256"],
                             moment,
+                            plan,
+                            policy_hash,
+                            previous,
+                            entry_hash,
                         )
-                        for atom, rule_name in selections
-                    ],
+                    )
+                    previous = entry_hash
+                self.conn.executemany(
+                    """INSERT INTO l5_retention_log
+                       (rule, atom_id, user_id, category, epistemic, importance,
+                        atom_ts, fact_sha256, recorded_at, plan_hash,
+                        policy_digest, prev_hash, entry_hash)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    chain,
                 )
                 journalled = len(selections)
                 # A log row is only removed when the purge took its last atom:
@@ -3851,6 +3919,8 @@ class InfinityDB:
             "journalled": journalled,
             "protected": protected,
             "skipped": skipped,
+            "plan_hash": plan,
+            "policy_digest": policy_hash,
             "rules": [
                 {"name": rule.name, "action": rule.action, "selected": per_rule[rule.name]}
                 for rule in parsed
@@ -3875,8 +3945,9 @@ class InfinityDB:
                 "retention_journal() is implemented on the SQLite engine path"
             )
         sql = (
-            "SELECT rule, atom_id, user_id, category, epistemic, importance, "
-            "atom_ts, fact_sha256, recorded_at FROM l5_retention_log"
+            "SELECT id, rule, atom_id, user_id, category, epistemic, importance, "
+            "atom_ts, fact_sha256, recorded_at, plan_hash, policy_digest, "
+            "prev_hash, entry_hash FROM l5_retention_log"
         )
         params: list[Any] = []
         if user_id is not None:
@@ -3884,6 +3955,67 @@ class InfinityDB:
             params.append(user_id)
         sql += " ORDER BY id ASC"
         return [dict(row) for row in self.conn.execute(sql, params).fetchall()]
+
+    def verify_retention_journal(self, user_id: str | None = None) -> dict[str, Any]:
+        """Re-walk the retention journal's hash chain and report the first break.
+
+        The chain is checked over *every* row, not only the requested scope,
+        because a chain is a property of the whole file: verifying one tenant's
+        slice of a tampered chain would pass while the file is still wrong. The
+        scope only narrows the counts that are reported back.
+
+        A clean result means no journal line was edited, reordered, duplicated
+        or removed since it was written. It does **not** mean the store still
+        holds no copy of those facts — that needs the store itself, which is why
+        the head hash is the thing to publish somewhere outside the backup.
+        """
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "verify_retention_journal() is implemented on the SQLite engine path"
+            )
+        rows = self.conn.execute(
+            "SELECT id, rule, atom_id, user_id, category, epistemic, importance, "
+            "atom_ts, fact_sha256, recorded_at, plan_hash, policy_digest, "
+            "prev_hash, entry_hash FROM l5_retention_log ORDER BY id ASC"
+        ).fetchall()
+        previous = ""
+        verified = True
+        broken_at: int | None = None
+        reason = ""
+        scoped = 0
+        plans: set[str] = set()
+        policies: set[str] = set()
+        for row in rows:
+            if row["prev_hash"] != previous:
+                verified = False
+                broken_at = int(row["id"])
+                reason = (
+                    f"entry {row['id']} does not follow the previous entry "
+                    f"(expected prev {previous[:16] or 'genesis'}, found "
+                    f"{row['prev_hash'][:16] or 'genesis'})"
+                )
+                break
+            expected = chain_hash(previous, _retention_entry_payload(row))
+            if row["entry_hash"] != expected:
+                verified = False
+                broken_at = int(row["id"])
+                reason = f"entry {row['id']} was modified (hash mismatch)"
+                break
+            previous = row["entry_hash"]
+            if user_id is None or row["user_id"] == user_id:
+                scoped += 1
+                plans.add(row["plan_hash"])
+                policies.add(row["policy_digest"])
+        return {
+            "entries": len(rows),
+            "scoped_entries": scoped,
+            "verified": verified,
+            "head": previous,
+            "broken_at": broken_at,
+            "reason": reason,
+            "plans": sorted(plans),
+            "policies": sorted(policies),
+        }
 
     def consolidation_provenance(
         self, canonical_id: str, user_id: str | None = None

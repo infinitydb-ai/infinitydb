@@ -397,6 +397,8 @@ def retain_command(
     user_id: str | None = None,
     apply: bool = False,
     journal: bool = False,
+    verify: bool = False,
+    expect_plan: str | None = None,
 ) -> int:
     """Evaluate a retention policy, printing what it would do before doing it."""
     from infinitydb.core.engine import InfinityDB
@@ -421,6 +423,21 @@ def retain_command(
 
     db = InfinityDB(db_path=db_path)
     try:
+        if verify:
+            check = db.verify_retention_journal(user_id=user_id)
+            if check["verified"]:
+                print(
+                    f"journal: {check['entries']} entr(y/ies), chain verified, "
+                    f"{check['scoped_entries']} in scope"
+                )
+            else:
+                print(f"journal: FAILED — {check['reason']}")
+            print(f"head   {check['head'] or '(empty)'}")
+            print(
+                f"{len(check['plans'])} plan(s), {len(check['policies'])} policy "
+                "digest(s) recorded"
+            )
+            return 0 if check["verified"] else 1
         if journal:
             rows = db.retention_journal(user_id=user_id)
             if not rows:
@@ -433,9 +450,16 @@ def retain_command(
                 )
             return 0
 
-        report = db.retain(
-            rules, user_id=user_id, dry_run=not apply
-        )
+        try:
+            report = db.retain(
+                rules,
+                user_id=user_id,
+                dry_run=not apply,
+                expected_plan_hash=expect_plan,
+            )
+        except ValueError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
     finally:
         db.close()
 
@@ -450,10 +474,17 @@ def retain_command(
         f"selected {report['selected']}, protected {report['protected']}, "
         f"purged {report['purged']}"
     )
+    for reason, count in sorted(report["skipped"].items()):
+        print(f"  skipped {count}: {reason}")
     for item in report["sample"]:
         print(f"  - {item['category']:<14} {item['epistemic']:<9} {item['atom_id']}")
+    print(f"policy {report['policy_digest']}")
+    print(f"plan   {report['plan_hash']}")
     if not apply and report["selected"]:
-        print("nothing was written. re-run with --apply to purge.")
+        print(
+            "nothing was written. approve this exact plan with:\n"
+            f"  --apply --expect-plan {report['plan_hash']}"
+        )
     if apply and report["purged"]:
         print(
             "journalled in l5_retention_log. this is a row delete, not "
@@ -528,6 +559,16 @@ def build_parser() -> argparse.ArgumentParser:
     retain_cmd.add_argument(
         "--journal", action="store_true", help="print what earlier runs purged"
     )
+    retain_cmd.add_argument(
+        "--verify",
+        action="store_true",
+        help="re-walk the journal's hash chain and report the first break",
+    )
+    retain_cmd.add_argument(
+        "--expect-plan",
+        default=None,
+        help="refuse to purge unless the plan hash matches the one you approved",
+    )
 
     return parser
 
@@ -577,6 +618,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             user_id=args.user,
             apply=args.apply,
             journal=args.journal,
+            verify=args.verify,
+            expect_plan=args.expect_plan,
         )
     parser.print_help()
     return 2

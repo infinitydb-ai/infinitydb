@@ -26,6 +26,8 @@ loss bug:
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -224,10 +226,67 @@ def parse_rules(payload: Any) -> list[RetentionRule]:
     return rules
 
 
+def _digest(payload: Any) -> str:
+    """SHA-256 over a canonical JSON encoding, so two processes agree byte for byte."""
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def rule_payload(rule: RetentionRule) -> dict[str, Any]:
+    return {
+        "name": rule.name,
+        "action": rule.action,
+        "category": rule.category,
+        "epistemic": rule.epistemic,
+        "older_than_days": rule.older_than_days,
+        "newer_than_days": rule.newer_than_days,
+        "importance_below": rule.importance_below,
+        "single_mention_only": rule.single_mention_only,
+        "include_verified": rule.include_verified,
+        "include_superseded": rule.include_superseded,
+    }
+
+
+def policy_digest(rules: Sequence[RetentionRule]) -> str:
+    """A stable identity for a policy: same rules, same digest, whatever the JSON layout."""
+    return _digest({"version": 1, "rules": [rule_payload(rule) for rule in rules]})
+
+
+def plan_digest(
+    rules: Sequence[RetentionRule],
+    user_id: str | None,
+    selections: Sequence[tuple[str, str]],
+) -> str:
+    """The identity of one *decision*: these rules, this scope, these atoms.
+
+    Deliberately independent of the wall clock, so the hash a human approves in
+    a dry run is the hash an apply can be held to. If a single atom different
+    was selected, or a rule changed, or the scope moved, the hash changes and
+    an approved plan cannot be executed by accident.
+    """
+    return _digest(
+        {
+            "version": 1,
+            "user_id": user_id,
+            "policy": policy_digest(rules),
+            "selections": sorted([rule, atom_id] for rule, atom_id in selections),
+        }
+    )
+
+
+def chain_hash(previous: str, payload: dict[str, Any]) -> str:
+    """One link: this entry's body, chained to the previous entry's hash."""
+    return _digest({"prev": previous, "entry": payload})
+
+
 __all__ = [
     "ACTIONS",
     "RULE_KEYS",
     "RetentionPolicyError",
     "RetentionRule",
+    "chain_hash",
     "parse_rules",
+    "plan_digest",
+    "policy_digest",
+    "rule_payload",
 ]
