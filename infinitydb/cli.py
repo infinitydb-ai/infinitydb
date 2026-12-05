@@ -390,6 +390,78 @@ def serve(
     return 0
 
 
+def retain_command(
+    db_path: str,
+    policy_path: str,
+    *,
+    user_id: str | None = None,
+    apply: bool = False,
+    journal: bool = False,
+) -> int:
+    """Evaluate a retention policy, printing what it would do before doing it."""
+    from infinitydb.core.engine import InfinityDB
+    from infinitydb.core.policy import RetentionPolicyError, parse_rules
+
+    try:
+        payload = json.loads(Path(policy_path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(f"cannot read {policy_path}: {exc}", file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as exc:
+        print(f"{policy_path} is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    try:
+        rules = parse_rules(payload)
+    except RetentionPolicyError as exc:
+        print(f"policy rejected: {exc}", file=sys.stderr)
+        return 2
+    if not os.path.exists(db_path):
+        print(f"no memory file at {db_path}", file=sys.stderr)
+        return 2
+
+    db = InfinityDB(db_path=db_path)
+    try:
+        if journal:
+            rows = db.retention_journal(user_id=user_id)
+            if not rows:
+                print("retention journal: empty")
+            for row in rows:
+                print(
+                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(row['recorded_at']))}  "
+                    f"{row['rule']:<24}  {row['category']:<14}  "
+                    f"{row['fact_sha256'][:16]}  {row['atom_id']}"
+                )
+            return 0
+
+        report = db.retain(
+            rules, user_id=user_id, dry_run=not apply
+        )
+    finally:
+        db.close()
+
+    mode = "APPLIED" if apply else "dry run"
+    print(
+        f"retention: {len(rules)} rule(s), {mode}, "
+        f"{report['atoms_scanned']} atom(s) scanned"
+    )
+    for entry in report["rules"]:
+        print(f"  {entry['action']:<6} {entry['name']:<26} {entry['selected']} atom(s)")
+    print(
+        f"selected {report['selected']}, protected {report['protected']}, "
+        f"purged {report['purged']}"
+    )
+    for item in report["sample"]:
+        print(f"  - {item['category']:<14} {item['epistemic']:<9} {item['atom_id']}")
+    if not apply and report["selected"]:
+        print("nothing was written. re-run with --apply to purge.")
+    if apply and report["purged"]:
+        print(
+            "journalled in l5_retention_log. this is a row delete, not "
+            "crypto-shredding: an older backup still contains the rows."
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="infinitydb",
@@ -441,6 +513,22 @@ def build_parser() -> argparse.ArgumentParser:
     upgrade_cmd.add_argument("--in-place", action="store_true")
     upgrade_cmd.add_argument("--overwrite", action="store_true")
 
+    retain_cmd = sub.add_parser(
+        "retain",
+        help="preview or apply a retention policy (L5 forgetting)",
+    )
+    retain_cmd.add_argument("policy", help="JSON policy file: {\"rules\": [...]}")
+    retain_cmd.add_argument(
+        "--db", default=os.path.expanduser("~/.infinitydb/memory.db"), help="memory file"
+    )
+    retain_cmd.add_argument("--user", default=None, help="only this user's atoms")
+    retain_cmd.add_argument(
+        "--apply", action="store_true", help="actually purge (default is a dry run)"
+    )
+    retain_cmd.add_argument(
+        "--journal", action="store_true", help="print what earlier runs purged"
+    )
+
     return parser
 
 
@@ -481,6 +569,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             dry_run=args.dry_run,
             in_place=args.in_place,
             overwrite=args.overwrite,
+        )
+    if args.command == "retain":
+        return retain_command(
+            args.db,
+            args.policy,
+            user_id=args.user,
+            apply=args.apply,
+            journal=args.journal,
         )
     parser.print_help()
     return 2

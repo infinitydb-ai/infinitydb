@@ -34,6 +34,7 @@ from infinitydb.core.consolidation import (
 from infinitydb.core.consolidation import stability_days as consolidation_stability_days
 from infinitydb import format as format_contract
 from infinitydb.core.layout import build_context, order_by_zone
+from infinitydb.core.policy import parse_rules
 from infinitydb.hlc import HybridClock
 from infinitydb.storage.engine import open_engine_store
 
@@ -703,6 +704,26 @@ class InfinityDB:
                 ON l1_consolidation(user_id, semantic, archived);
             CREATE INDEX IF NOT EXISTS idx_l1_consolidation_canonical
                 ON l1_consolidation(canonical_id);
+
+            -- L5 retention journal. One row per atom a retention policy
+            -- purged: which rule fired, when, and the SHA-256 of the fact that
+            -- was removed. Deliberately not the fact itself — a journal that
+            -- kept a copy of what was forgotten would defeat the purge. The
+            -- row is the audit trail, not the memory.
+            CREATE TABLE IF NOT EXISTS l5_retention_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule TEXT NOT NULL,
+                atom_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                epistemic TEXT NOT NULL,
+                importance REAL NOT NULL,
+                atom_ts REAL NOT NULL,
+                fact_sha256 TEXT NOT NULL,
+                recorded_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_l5_retention_user
+                ON l5_retention_log(user_id, recorded_at);
 
             -- Merged L0 provenance: every evidence pointer that supports a
             -- canonical atom, including the canonical's own. The raw log rows
@@ -3645,6 +3666,224 @@ class InfinityDB:
             "dry_run": dry_run,
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         }
+
+    def retain(
+        self,
+        rules: Any,
+        *,
+        user_id: str | None = None,
+        dry_run: bool = True,
+        now: float | None = None,
+        sample_size: int = 10,
+    ) -> dict[str, Any]:
+        """Evaluate a retention policy against L1 atoms, and optionally apply it.
+
+        ``rules`` is a list of :class:`infinitydb.core.policy.RetentionRule`
+        objects or the decoded JSON they are parsed from. The default is
+        ``dry_run=True``: the same plan is computed and nothing is written, so a
+        policy can be reviewed before it deletes anything.
+
+        Rules are evaluated in order and the first match decides one atom's
+        fate: ``action="keep"`` protects it, ``action="purge"`` selects it.
+        Atoms no rule matches are left alone. A purge removes the atom, its L6
+        proof, its consolidation state and its entity edges, and deletes the L0
+        log row only when no surviving atom still points at it; one line is
+        appended to ``l5_retention_log`` per purged atom, carrying the rule name
+        and the fact's SHA-256 rather than the fact.
+
+        What this does **not** do: it is not crypto-shredding. It deletes rows,
+        so a restore of an older file can bring them back. For the property that
+        survives a restore, erase the subject through ``ErasureAttestor`` so the
+        key is revoked and the ledger can reconcile.
+        """
+        started = time.perf_counter()
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "retain() is implemented on the SQLite engine path; the "
+                "Postgres engine store does not carry the retention journal yet"
+            )
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be a boolean")
+        if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 0:
+            raise ValueError("sample_size must be a non-negative integer")
+        if user_id is not None and (not isinstance(user_id, str) or not user_id.strip()):
+            raise ValueError("user_id must be a non-empty string or None")
+        if now is not None and (
+            isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now))
+        ):
+            raise ValueError("now must be a finite Unix timestamp or None")
+        parsed = parse_rules(rules)
+        moment = float(now) if now is not None else time.time()
+
+        atom_sql = """
+            SELECT id, user_id, fact, category, epistemic, importance, ts, access_count
+            FROM l1_atoms
+            WHERE 1 = 1
+        """
+        params: list[Any] = []
+        if user_id is not None:
+            atom_sql += " AND user_id = ?"
+            params.append(user_id)
+        atom_sql += " ORDER BY ts ASC, id ASC"
+        atoms = self.conn.execute(atom_sql, params).fetchall()
+
+        evidence: dict[str, int] = {}
+        for row in self.conn.execute(
+            "SELECT atom_id, evidence_count FROM l1_consolidation"
+        ).fetchall():
+            evidence[row["atom_id"]] = int(row["evidence_count"])
+
+        superseded: set[str] = set()
+        for row in self.conn.execute(
+            "SELECT old_atom_id, new_atom_id FROM l1_atom_relations "
+            "WHERE relation = 'supersedes'"
+        ).fetchall():
+            superseded.add(row["old_atom_id"])
+            superseded.add(row["new_atom_id"])
+
+        per_rule = {rule.name: 0 for rule in parsed}
+        selections: list[tuple[Any, str]] = []
+        protected = 0
+        skipped: dict[str, int] = {}
+        for atom in atoms:
+            matched_rule: str | None = None
+            for rule in parsed:
+                view = {
+                    "category": atom["category"],
+                    "epistemic": atom["epistemic"],
+                    "importance": atom["importance"],
+                    "ts": atom["ts"],
+                }
+                if not rule.selects(
+                    view, now=moment, evidence_count=evidence.get(atom["id"], 1)
+                ):
+                    continue
+                if rule.action == "keep":
+                    protected += 1
+                else:
+                    reason = rule.refusal(view, superseded=atom["id"] in superseded)
+                    if reason:
+                        skipped[reason] = skipped.get(reason, 0) + 1
+                    else:
+                        matched_rule = rule.name
+                break
+            if matched_rule is not None:
+                per_rule[matched_rule] += 1
+                selections.append((atom, matched_rule))
+
+        purged = 0
+        journalled = 0
+        if not dry_run and selections:
+            affected_users = sorted({atom["user_id"] for atom, _ in selections})
+            ids = [atom["id"] for atom, _ in selections]
+            with self.conn:
+                for start in range(0, len(ids), 400):
+                    chunk = ids[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    self.conn.execute(
+                        f"DELETE FROM l6_proof WHERE atom_id IN ({placeholders})", chunk
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_atom_relations WHERE old_atom_id IN ({placeholders}) "
+                        f"OR new_atom_id IN ({placeholders})",
+                        chunk + chunk,
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_entity_edges WHERE atom_id IN ({placeholders})", chunk
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_consolidation_evidence "
+                        f"WHERE source_atom_id IN ({placeholders}) OR atom_id IN ({placeholders})",
+                        chunk + chunk,
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_consolidation WHERE atom_id IN ({placeholders})", chunk
+                    )
+                    purged += self.conn.execute(
+                        f"DELETE FROM l1_atoms WHERE id IN ({placeholders})", chunk
+                    ).rowcount
+                self.conn.executemany(
+                    """INSERT INTO l5_retention_log
+                       (rule, atom_id, user_id, category, epistemic, importance,
+                        atom_ts, fact_sha256, recorded_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    [
+                        (
+                            rule_name,
+                            atom["id"],
+                            atom["user_id"],
+                            atom["category"],
+                            atom["epistemic"],
+                            float(atom["importance"]),
+                            float(atom["ts"]),
+                            self._sha256(str(atom["fact"])),
+                            moment,
+                        )
+                        for atom, rule_name in selections
+                    ],
+                )
+                journalled = len(selections)
+                # A log row is only removed when the purge took its last atom:
+                # other atoms may still use it as provenance.
+                for affected in affected_users:
+                    self.conn.execute(
+                        """DELETE FROM l0_logs
+                           WHERE user_id = ?
+                             AND id NOT IN (SELECT source_id FROM l1_atoms
+                                            WHERE user_id = ?)""",
+                        (affected, affected),
+                    )
+            self._semantic_cache = None
+            self._confidence_corpus_cache = None
+            self._window_stats_cache.clear()
+            self._window_df_cache.clear()
+            self._atom_stats_cache = None
+            self._atom_df_cache.clear()
+            self._window_terms.clear()
+
+        return {
+            "user_id": user_id,
+            "now": moment,
+            "dry_run": dry_run,
+            "atoms_scanned": len(atoms),
+            "selected": len(selections),
+            "purged": purged,
+            "journalled": journalled,
+            "protected": protected,
+            "skipped": skipped,
+            "rules": [
+                {"name": rule.name, "action": rule.action, "selected": per_rule[rule.name]}
+                for rule in parsed
+            ],
+            "sample": [
+                {
+                    "atom_id": atom["id"],
+                    "user_id": atom["user_id"],
+                    "category": atom["category"],
+                    "epistemic": atom["epistemic"],
+                    "rule": rule_name,
+                }
+                for atom, rule_name in selections[:sample_size]
+            ],
+            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        }
+
+    def retention_journal(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        """Rows written by ``retain()``: rule, atom id, fact hash, timestamp."""
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "retention_journal() is implemented on the SQLite engine path"
+            )
+        sql = (
+            "SELECT rule, atom_id, user_id, category, epistemic, importance, "
+            "atom_ts, fact_sha256, recorded_at FROM l5_retention_log"
+        )
+        params: list[Any] = []
+        if user_id is not None:
+            sql += " WHERE user_id = ?"
+            params.append(user_id)
+        sql += " ORDER BY id ASC"
+        return [dict(row) for row in self.conn.execute(sql, params).fetchall()]
 
     def consolidation_provenance(
         self, canonical_id: str, user_id: str | None = None
