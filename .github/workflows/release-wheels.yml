@@ -3,13 +3,6 @@ name: Build Cross-Platform Wheels
 on:
   workflow_dispatch:
   push:
-    branches:
-      - feat/reproducible-benchmark-runner  # TEMP: remove before opening PR to main
-    paths:
-      - "rust/**"
-      - "infinitydb/**"
-      - "scripts/build_wheel.py"
-      - ".github/workflows/release-wheels.yml"
     tags:
       - "v*"
 
