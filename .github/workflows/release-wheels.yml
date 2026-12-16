@@ -39,14 +39,14 @@ jobs:
         working-directory: rust/infinity-engine
         run: cargo build --release
 
-      - name: Verify manylinux ABI symbols
-        run: auditwheel show rust/infinity-engine/target/release/libinfinity_engine.so
-
       - name: Build py3-none platform wheel
         run: |
           python3 scripts/build_wheel.py \
             --lib-path rust/infinity-engine/target/release/libinfinity_engine.so \
             --platform-tag ${{ matrix.platform_tag }}
+
+      - name: Verify manylinux ABI symbols
+        run: auditwheel show dist/*.whl
 
       - name: Smoke-test wheel installation
         run: |
@@ -127,6 +127,7 @@ jobs:
         shell: bash
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          "$HOME/.cargo/bin/rustup" target add x86_64-pc-windows-msvc
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Build release engine library
