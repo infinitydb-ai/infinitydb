@@ -5,11 +5,15 @@ does not depend on a Python ABI: one ``libinfinity_engine`` per OS/architecture
 is tagged ``py3-none-<platform>`` and works on every Python >= 3.10.
 
     python scripts/build_wheel.py [--out dist] [--no-cargo]
+        [--platform-tag manylinux_2_28_x86_64] [--lib-path path/to/lib]
 
-The script uses only the standard library (``zipfile`` + ``tomllib``). On Linux
-it emits a ``linux_<arch>`` tag; PyPI upload needs a manylinux/auditwheel tag,
-which is not built here. On macOS / Windows the matching platform tag for the
-current interpreter is used when the library has been built there.
+The script uses only the standard library (``zipfile`` + ``tomllib``). By
+default it emits the host tag (``linux_<arch>`` on Linux). CI passes
+``--platform-tag`` with the tag of the build container or runner, for example
+``manylinux_2_28_x86_64`` inside ``quay.io/pypa/manylinux_2_28_x86_64``,
+``macosx_11_0_arm64`` on an arm64 Mac and ``win_amd64`` on Windows. PyPI
+rejects the plain ``linux_<arch>`` tag, so a Linux wheel needs the manylinux
+tag of the container it was built in (see ``.github/workflows/release-wheels.yml``).
 """
 
 from __future__ import annotations
@@ -89,15 +93,24 @@ def _hash_bytes(data: bytes) -> str:
     return "sha256=" + base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def build_wheel(out_dir: Path, *, run_cargo: bool = True) -> Path:
+def build_wheel(
+    out_dir: Path,
+    *,
+    run_cargo: bool = True,
+    platform_tag: str | None = None,
+    library: Path | None = None,
+) -> Path:
     meta = _project_metadata()["project"]
     name = meta["name"]
     version = meta["version"]
     requires_python = meta.get("requires-python", ">=3.10")
     scripts: dict[str, str] = meta.get("scripts", {})
-    platform_tag = wheel_platform_tag()
+    platform_tag = platform_tag or wheel_platform_tag()
     lib_name = native_library_name()
-    library = _find_or_build_library(run_cargo)
+    if library is None:
+        library = _find_or_build_library(run_cargo)
+    elif not library.is_file():
+        raise SystemExit(f"native library not found at {library}")
 
     dist = _normalise_dist(name)
     dist_info = f"{dist}-{version}.dist-info"
@@ -170,8 +183,23 @@ def main() -> int:
         action="store_true",
         help="use the existing release library; fail if it is missing",
     )
+    parser.add_argument(
+        "--platform-tag",
+        default=None,
+        help="override the wheel platform tag (e.g. manylinux_2_28_x86_64)",
+    )
+    parser.add_argument(
+        "--lib-path",
+        default=None,
+        help="path to the built engine library to bundle (skips cargo)",
+    )
     args = parser.parse_args()
-    wheel = build_wheel(Path(args.out), run_cargo=not args.no_cargo)
+    wheel = build_wheel(
+        Path(args.out),
+        run_cargo=not args.no_cargo,
+        platform_tag=args.platform_tag,
+        library=Path(args.lib_path) if args.lib_path else None,
+    )
     print(wheel)
     return 0
 

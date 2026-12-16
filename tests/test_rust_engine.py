@@ -20,6 +20,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_embedded_default_memory_budget_is_64_mb():
+    with RustInfinityDB(":memory:") as engine:
+        assert engine.stats()["max_ram_mb"] == 64
+
+
 def test_embedded_add_search_and_stats(tmp_path):
     db = tmp_path / "engine.sqlite"
     with RustInfinityDB(db, max_ram_mb=64) as engine:

@@ -14,7 +14,8 @@ One Rust crate, `infinity-engine`, compiled to two things from the same code:
 | `infinitydb-engine` binary | `serve` (HTTP + MCP), `add`, `search`, `stats`, `import` |
 
 Python loads the shared library in-process through `ctypes` (standard library
-only): `RustInfinityDB(path="./agent.db", max_ram_mb=256)`. Networked mode talks
+only): `RustInfinityDB(path="./agent.db")` (embedded default `max_ram_mb=64`;
+`infinitydb-engine serve` defaults to 256). Networked mode talks
 to `infinitydb-engine serve`: `RustInfinityDB(url="http://localhost:8080",
 api_key="...")`. The two modes expose the same methods.
 
@@ -46,8 +47,11 @@ recorded).
 - **Fusion**: reciprocal rank fusion, `k=60`; a record in both lists sums both
   contributions. Single-list queries stay ranked by RRF.
 - **Budget**: `budget_tokens` packs results with `ceil(chars / 4)` per result.
-- **Memory budget**: `max_ram_mb` sets the SQLite page cache to half the budget;
-  the engine keeps no other unbounded in-process cache.
+- **Memory budget**: `max_ram_mb` caps the SQLite page cache at about 75% of
+  the budget (negative `cache_size` in KiB) and sets `mmap_size=0` so mapped
+  file pages do not count as RSS. Embedded clients default to 64 MB;
+  `infinitydb-engine serve` defaults to 256 MB. The engine keeps no other
+  unbounded in-process cache.
 
 ### Networked server **Shipped**
 
@@ -145,16 +149,31 @@ binding is a C ABI loaded through `ctypes`, the tag is `py3-none-<platform>`:
 no Python headers and no per-Python-version build. Library discovery order is
 `INFINITYDB_ENGINE_LIB`, `infinitydb/_native/`, then the repo build output.
 
+CI passes `--platform-tag` and `--lib-path` to override the tag and choose the
+built library:
+
+```bash
+python scripts/build_wheel.py \
+    --lib-path rust/infinity-engine/target/release/libinfinity_engine.so \
+    --platform-tag manylinux_2_28_x86_64
+```
+
 Measured on this host: the wheel built (1.4 MB, tag `py3-none-linux_x86_64`),
 installed with `pip install --no-deps --target` into a separate directory, and
 imported from outside the repository. `engine_library_path()` resolved to the
 bundled library, an embedded add/search returned the stored record, and
-`InfinityDB(path, backend="rust")` returned `RustBackend`.
+`InfinityDB(path, backend="rust")` returned `RustBackend`. A wheel built with
+`--platform-tag manylinux_2_28_x86_64` installed and ran the same way on this
+host; it was **not** built inside a manylinux container, so its glibc symbol
+baseline is not auditwheel-verified here.
 
-Not built: wheels for `linux-aarch64`, `macos-arm64` and `windows-x86_64` (the
-tag mapping is in the script and unit-tested; only `linux_x86_64` is built and
-installed here), and a `manylinux` tag. PyPI rejects `linux_x86_64`; uploading
-needs `auditwheel` or a manylinux build, which no CI job does yet.
+Not built or run here: wheels for `linux-aarch64`, `macos-arm64` and
+`windows-x86_64`, and the manylinux container build. The tag mapping and the
+`--platform-tag` / `--lib-path` path are unit-tested.
+`.github/workflows/release-wheels.yml` builds all four (manylinux_2_28 x86_64
+and aarch64 in the official `quay.io/pypa/manylinux_2_28_*` containers with
+`auditwheel show`, macOS arm64, Windows x86_64, each with an install smoke
+test); the workflow has not been run in CI from this environment.
 
 ### Legacy importer **Shipped**
 
@@ -179,27 +198,31 @@ rows. It is an explicit command, not an automatic upgrade on open.
 
 `benchmarks/rust_head_to_head.py` (results in
 [`benchmarks/rust_head_to_head_results.json`](../benchmarks/rust_head_to_head_results.json)).
-One host, 4 vCPU, Linux x86_64, Python 3.12.3, release build; 2026-12-16. The
-JSON records base commit `35c6286` (these changes were in the working tree).
+One host, 4 vCPU, Linux x86_64, Python 3.12.3, release build; 2026-12-16
+(19:47 UTC). The JSON records base commit `9b760a4` (these changes were in the
+working tree). Embedded Rust runs with `max_ram_mb=64`; the HTTP server uses
+its default 256. The synthetic embedder's token cache is bounded to 4,096
+entries in this run (4,096 entries of 32 floats is about 1 MB at most); see
+the negative result below for why.
 
 Workload: 10 tenants, deterministic dialogue-style records, 32-dimension
 hash-embedding vectors, 200 queries per search mode per checkpoint, top-5.
 `python` is `InfinityDB.add` + `recall` (legacy dense vectors built by
-`index_dense` and timed separately: 0.09 s at 1k, 0.95 s at 10k, 4.17 s at
+`index_dense` and timed separately: 0.11 s at 1k, 1.04 s at 10k, 4.98 s at
 50k); `rust-embedded` is `RustInfinityDB.add_memory` + `search` through
 `ctypes`; `rust-http` is the same client against `infinitydb-engine serve`.
 
 | System | Records | Peak RSS | Ingest | Single write p50 | Lexical p50 / p95 / p99 | Hybrid p50 / p95 / p99 | DB bytes |
 | --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
-| python | 1,000 | 35.0 MB | 783/s | 1.039 ms | 2.18 / 4.81 / 8.80 ms | 2.48 / 4.38 / 7.09 ms | 6,250,696 |
-| python | 10,000 | 51.5 MB | 689/s | 1.081 ms | 19.99 / 33.84 / 46.31 ms | 19.59 / 32.23 / 39.04 ms | 23,049,160 |
-| python | 50,000 | 123.5 MB | 627/s | 1.160 ms | 83.41 / 124.54 / 183.25 ms | 79.83 / 133.85 / 150.67 ms | 101,808,872 |
-| rust-embedded | 1,000 | 35.2 MB | 1920/s | 0.246 ms | 0.42 / 0.66 / 1.22 ms | 0.79 / 1.11 / 2.84 ms | 5,103,864 |
-| rust-embedded | 10,000 | 53.2 MB | 1395/s | 0.293 ms | 3.35 / 6.38 / 9.03 ms | 7.05 / 12.52 / 17.80 ms | 12,218,640 |
-| rust-embedded | 50,000 | 145.4 MB | 1432/s | 0.302 ms | 15.52 / 25.50 / 29.51 ms | 31.81 / 47.55 / 62.26 ms | 44,470,640 |
-| rust-http | 1,000 | 6.8 MB server (+34.7 MB client) | 1239/s | 0.568 ms | 0.77 / 1.07 / 1.90 ms | 1.15 / 1.48 / 1.74 ms | 5,103,864 |
-| rust-http | 10,000 | 15.0 MB server (+47.2 MB client) | 1014/s | 0.611 ms | 3.87 / 6.72 / 9.26 ms | 7.63 / 10.79 / 12.77 ms | 12,218,640 |
-| rust-http | 50,000 | 51.1 MB server (+103.2 MB client) | 1007/s | 0.604 ms | 16.24 / 25.49 / 30.10 ms | 32.56 / 43.63 / 55.84 ms | 44,470,640 |
+| python | 1,000 | 35.2 MB | 647/s | 1.184 ms | 2.28 / 5.28 / 12.02 ms | 2.58 / 4.56 / 7.39 ms | 6,246,600 |
+| python | 10,000 | 42.7 MB | 596/s | 1.216 ms | 21.82 / 41.97 / 56.29 ms | 21.94 / 36.73 / 46.45 ms | 23,697,312 |
+| python | 50,000 | 59.6 MB | 612/s | 1.183 ms | 86.02 / 137.76 / 188.50 ms | 80.41 / 131.15 / 160.34 ms | 101,569,960 |
+| rust-embedded | 1,000 | 35.4 MB | 1734/s | 0.251 ms | 0.43 / 0.67 / 0.69 ms | 0.79 / 1.01 / 1.07 ms | 5,103,864 |
+| rust-embedded | 10,000 | 44.1 MB | 1380/s | 0.284 ms | 3.41 / 6.68 / 8.84 ms | 7.08 / 12.23 / 16.06 ms | 12,218,640 |
+| rust-embedded | 50,000 | 81.5 MB | 1305/s | 0.298 ms | 17.34 / 33.08 / 39.26 ms | 36.01 / 52.95 / 65.20 ms | 44,470,640 |
+| rust-http | 1,000 | 7.0 MB server (+35.5 MB client) | 1087/s | 0.582 ms | 0.79 / 1.78 / 3.16 ms | 1.17 / 1.99 / 4.00 ms | 5,103,864 |
+| rust-http | 10,000 | 15.1 MB server (+38.6 MB client) | 883/s | 0.647 ms | 4.05 / 6.76 / 9.79 ms | 7.68 / 12.51 / 17.31 ms | 12,218,640 |
+| rust-http | 50,000 | 51.2 MB server (+39.5 MB client) | 848/s | 0.648 ms | 17.86 / 31.02 / 38.99 ms | 36.19 / 56.06 / 64.35 ms | 44,470,640 |
 
 How to read it:
 
@@ -207,10 +230,21 @@ How to read it:
   Rust and the extraction/commit of `InfinityDB.add` for Python. **Single
   write p50** is the timed store call only (no embedding in either).
 - **Peak RSS** is `VmHWM` of the engine process. Embedded Rust runs in the
-  Python process (same order of memory as Python at 1k; **higher** at 50k:
-  145 MB vs 124 MB, because `max_ram_mb=256` gives SQLite a 128 MB page-cache
-  cap). The HTTP server process is much smaller (51 MB at 50k) because the
-  client process holds the rest.
+  Python process (same memory as Python at 1k; **higher** at 50k: 81.5 MB vs
+  59.6 MB). The HTTP server process is smaller (51.2 MB at 50k) because the
+  client process (39.5 MB) holds the Python side.
+- **Negative result on `max_ram_mb`**: an earlier run of this table used
+  `max_ram_mb=256` and reported embedded 145.4 MB vs Python 123.5 MB at 50k.
+  Re-running with `max_ram_mb=64` and `mmap_size=0` left embedded RSS at
+  145.5 MB: lowering the page-cache cap alone did not reduce measured RSS.
+  The cause was in the harness, not the engine: the synthetic embedder cached
+  one 32-float vector per unique token, and 50k records contain ~51k unique
+  tokens (the record index), adding ~60-100 MB to every Python process
+  (visible as the 103 MB HTTP client in the old run). This run bounds that
+  cache to 4,096 entries. With that fix and `max_ram_mb=64` together, Python
+  is 59.6 MB, embedded 81.5 MB and the HTTP server 51.2 MB at 50k. The two
+  changes were not isolated in separate runs. The `PRAGMA cache_size=-49152`
+  and `mmap_size=0` settings are verified by a Rust test.
 - **Hybrid** for Python is `recall(..., dense=(embed, model, 1.0))`; for Rust
   it is one `search(query, vector=...)` call with the same embedder.
 - **Search time grows with the tenant slice** for both (5,000 records per
@@ -244,8 +278,9 @@ terms. Superseded for larger sizes by the head-to-head table above.
   rows, quantised to SQ8. There is no approximate graph index.
 - **Automatic on-open format upgrade.** The importer is explicit.
 - **Wheels for other platforms and PyPI upload.** The builder exists and is
-  tested on `linux_x86_64`; `linux-aarch64`, `macos-arm64`, `windows-x86_64`
-  and a manylinux tag are not built or published.
+  tested on `linux_x86_64`, and the release workflow for manylinux x86_64 /
+  aarch64, macOS arm64 and Windows x86_64 is added but not yet run in CI. No
+  wheel is built inside a manylinux container here, and nothing is published.
 - **Remote LangGraph store, remote `import_legacy`, remote `delete_tenant`.**
   Those are embedded-file features only.
 - **Full L0-L6 parity in `backend="rust"`.** The facade covers the flat memory
@@ -255,7 +290,7 @@ terms. Superseded for larger sizes by the head-to-head table above.
 
 ```bash
 cd rust/infinity-engine
-cargo test --release          # 11 unit + 15 integration tests
+cargo test --release          # 11 unit + 16 integration tests
 cargo build --release         # target/release/{libinfinity_engine.so,infinitydb-engine}
 
 ./target/release/infinitydb-engine serve --path /tmp/mem.sqlite --port 8080
@@ -264,7 +299,7 @@ cargo build --release         # target/release/{libinfinity_engine.so,infinitydb
 ```python
 from infinitydb.rust_engine import RustInfinityDB
 
-with RustInfinityDB("/tmp/mem.sqlite", max_ram_mb=128) as db:
+with RustInfinityDB("/tmp/mem.sqlite") as db:  # default max_ram_mb=64
     db.add_memory("The refund policy is thirty days", tenant="acme", vector=[0.1, 0.2, 0.3])
     print(db.search("refund policy", tenant="acme")["results"][0]["content"])
     db.set_state("cursor", {"page": 2}, tenant="acme", session="s1")

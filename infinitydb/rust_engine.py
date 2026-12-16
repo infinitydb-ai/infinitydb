@@ -90,7 +90,7 @@ class RustInfinityDB:
         self,
         path: str | os.PathLike[str] | None = None,
         *,
-        max_ram_mb: int = 256,
+        max_ram_mb: int = 64,
         url: str | None = None,
         api_key: str | None = None,
         timeout: float = 30.0,

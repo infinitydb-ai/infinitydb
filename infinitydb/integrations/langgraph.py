@@ -649,7 +649,7 @@ class RustInfinityDBStore(BaseStore):
         self,
         db_path: str | Path | None = None,
         *,
-        max_ram_mb: int = 256,
+        max_ram_mb: int = 64,
         text_fields: list[str] | None = None,
     ) -> None:
         from infinitydb.rust_engine import RustInfinityDB

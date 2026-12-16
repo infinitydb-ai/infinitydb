@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import warnings
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,25 @@ def test_wheel_platform_tags():
     assert build_wheel.native_library_name("linux") == "libinfinity_engine.so"
     assert build_wheel.native_library_name("darwin") == "libinfinity_engine.dylib"
     assert build_wheel.native_library_name("win32") == "infinity_engine.dll"
+
+
+def test_build_wheel_accepts_platform_tag_and_lib_path(tmp_path):
+    build_wheel = _load_wheel_script()
+    lib_name = build_wheel.native_library_name()
+    library = tmp_path / lib_name
+    library.write_bytes(b"not a real library")
+    wheel = build_wheel.build_wheel(
+        tmp_path / "dist",
+        run_cargo=False,
+        platform_tag="manylinux_2_28_x86_64",
+        library=library,
+    )
+    assert wheel.name.endswith("-py3-none-manylinux_2_28_x86_64.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        assert f"infinitydb/_native/{lib_name}" in names
+        wheel_meta = archive.read(next(n for n in names if n.endswith(".dist-info/WHEEL")))
+        assert "Tag: py3-none-manylinux_2_28_x86_64" in wheel_meta.decode("utf-8")
 
 
 def test_library_discovery_checks_bundled_native_dir():

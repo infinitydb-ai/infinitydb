@@ -27,7 +27,7 @@ class RustBackend:
 
     backend = "rust"
 
-    def __init__(self, db_path: str = ":memory:", *, max_ram_mb: int = 256) -> None:
+    def __init__(self, db_path: str = ":memory:", *, max_ram_mb: int = 64) -> None:
         self.db_path = str(db_path)
         self._engine = RustInfinityDB(db_path, max_ram_mb=max_ram_mb)
 
@@ -191,7 +191,7 @@ class RustBackend:
 
 
 def open_rust_backend(
-    db_path: str = ":memory:", *, max_ram_mb: int = 256
+    db_path: str = ":memory:", *, max_ram_mb: int = 64
 ) -> RustBackend | None:
     """Return a :class:`RustBackend`, or ``None`` when the library is not built."""
     if not engine_library_available():

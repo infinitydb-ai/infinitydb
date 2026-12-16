@@ -1,9 +1,9 @@
 {
   "benchmark": "infinitydb-rust-head-to-head",
-  "date": "2026-12-16T19:11:30Z",
+  "date": "2026-12-16T19:47:40Z",
   "environment": {
     "cpu_count": 4,
-    "git_commit": "35c6286ff2961d603e857d78a833048972cd8b7c",
+    "git_commit": "9b760a4a6ee6c9f4c7781824932a1b56a0cfc77c",
     "machine": "x86_64",
     "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
     "runtime": {
@@ -23,95 +23,95 @@
     "python": {
       "checkpoints": {
         "1000": {
-          "cumulative_ingest_seconds": 1.2768,
-          "db_bytes": 6250696,
-          "dense_index_seconds": 0.085,
+          "cumulative_ingest_seconds": 1.5453,
+          "db_bytes": 6246600,
+          "dense_index_seconds": 0.1133,
           "hybrid_ms": {
-            "p50": 2.4838,
-            "p95": 4.377,
-            "p99": 7.088,
+            "p50": 2.5761,
+            "p95": 4.5581,
+            "p99": 7.3889,
             "samples": 200
           },
           "ingest_delta": {
             "records": 1000,
-            "seconds": 1.2768,
-            "writes_per_s": 783.2
+            "seconds": 1.5453,
+            "writes_per_s": 647.1
           },
           "lexical_ms": {
-            "p50": 2.1782,
-            "p95": 4.8108,
-            "p99": 8.8,
+            "p50": 2.2786,
+            "p95": 5.2794,
+            "p99": 12.0219,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 34.99,
+          "rss_mb": 35.24,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 1.0388,
-            "p95": 2.6803,
-            "p99": 3.7982,
+            "p50": 1.1841,
+            "p95": 3.4048,
+            "p99": 5.1857,
             "samples": 1000
           }
         },
         "10000": {
-          "cumulative_ingest_seconds": 14.3426,
-          "db_bytes": 23049160,
-          "dense_index_seconds": 0.9486,
+          "cumulative_ingest_seconds": 16.6334,
+          "db_bytes": 23697312,
+          "dense_index_seconds": 1.0386,
           "hybrid_ms": {
-            "p50": 19.5918,
-            "p95": 32.2284,
-            "p99": 39.0355,
+            "p50": 21.9352,
+            "p95": 36.7292,
+            "p99": 46.4493,
             "samples": 200
           },
           "ingest_delta": {
             "records": 9000,
-            "seconds": 13.0658,
-            "writes_per_s": 688.8
+            "seconds": 15.0881,
+            "writes_per_s": 596.5
           },
           "lexical_ms": {
-            "p50": 19.9892,
-            "p95": 33.8376,
-            "p99": 46.3087,
+            "p50": 21.8215,
+            "p95": 41.9711,
+            "p99": 56.2898,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 51.51,
+          "rss_mb": 42.72,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 1.0808,
-            "p95": 3.107,
-            "p99": 6.9881,
+            "p50": 1.2159,
+            "p95": 3.6152,
+            "p99": 8.0864,
             "samples": 9000
           }
         },
         "50000": {
-          "cumulative_ingest_seconds": 78.0999,
-          "db_bytes": 101808872,
-          "dense_index_seconds": 4.1686,
+          "cumulative_ingest_seconds": 81.9343,
+          "db_bytes": 101569960,
+          "dense_index_seconds": 4.9846,
           "hybrid_ms": {
-            "p50": 79.8281,
-            "p95": 133.8539,
-            "p99": 150.668,
+            "p50": 80.4086,
+            "p95": 131.1524,
+            "p99": 160.3436,
             "samples": 200
           },
           "ingest_delta": {
             "records": 40000,
-            "seconds": 63.7573,
-            "writes_per_s": 627.4
+            "seconds": 65.3009,
+            "writes_per_s": 612.5
           },
           "lexical_ms": {
-            "p50": 83.4064,
-            "p95": 124.5376,
-            "p99": 183.2507,
+            "p50": 86.017,
+            "p95": 137.7635,
+            "p99": 188.4984,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 123.54,
+          "rss_mb": 59.63,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 1.1601,
-            "p95": 3.3177,
-            "p99": 8.657,
+            "p50": 1.1829,
+            "p95": 3.4257,
+            "p99": 9.0034,
             "samples": 40000
           }
         }
@@ -138,95 +138,95 @@
     "rust-embedded": {
       "checkpoints": {
         "1000": {
-          "cumulative_ingest_seconds": 0.5208,
+          "cumulative_ingest_seconds": 0.5767,
           "db_bytes": 5103864,
           "dense_index_seconds": null,
           "hybrid_ms": {
-            "p50": 0.7876,
-            "p95": 1.1052,
-            "p99": 2.8401,
+            "p50": 0.7921,
+            "p95": 1.0114,
+            "p99": 1.069,
             "samples": 200
           },
           "ingest_delta": {
             "records": 1000,
-            "seconds": 0.5208,
-            "writes_per_s": 1920.1
+            "seconds": 0.5767,
+            "writes_per_s": 1734.0
           },
           "lexical_ms": {
-            "p50": 0.4168,
-            "p95": 0.6617,
-            "p99": 1.2201,
+            "p50": 0.4289,
+            "p95": 0.6716,
+            "p99": 0.6912,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 35.21,
+          "rss_mb": 35.39,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 0.2463,
-            "p95": 1.0221,
-            "p99": 7.2447,
+            "p50": 0.251,
+            "p95": 1.2224,
+            "p99": 9.4048,
             "samples": 1000
           }
         },
         "10000": {
-          "cumulative_ingest_seconds": 6.9728,
+          "cumulative_ingest_seconds": 7.0992,
           "db_bytes": 12218640,
           "dense_index_seconds": null,
           "hybrid_ms": {
-            "p50": 7.0511,
-            "p95": 12.5166,
-            "p99": 17.7983,
+            "p50": 7.0837,
+            "p95": 12.2319,
+            "p99": 16.0621,
             "samples": 200
           },
           "ingest_delta": {
             "records": 9000,
-            "seconds": 6.452,
-            "writes_per_s": 1394.9
+            "seconds": 6.5224,
+            "writes_per_s": 1379.9
           },
           "lexical_ms": {
-            "p50": 3.3457,
-            "p95": 6.3767,
-            "p99": 9.0322,
+            "p50": 3.4145,
+            "p95": 6.6788,
+            "p99": 8.8356,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 53.22,
+          "rss_mb": 44.14,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 0.2926,
-            "p95": 2.2956,
-            "p99": 9.8969,
+            "p50": 0.284,
+            "p95": 1.5379,
+            "p99": 11.1242,
             "samples": 9000
           }
         },
         "50000": {
-          "cumulative_ingest_seconds": 34.912,
+          "cumulative_ingest_seconds": 37.7515,
           "db_bytes": 44470640,
           "dense_index_seconds": null,
           "hybrid_ms": {
-            "p50": 31.8136,
-            "p95": 47.5495,
-            "p99": 62.2628,
+            "p50": 36.0092,
+            "p95": 52.9536,
+            "p99": 65.1991,
             "samples": 200
           },
           "ingest_delta": {
             "records": 40000,
-            "seconds": 27.9391,
-            "writes_per_s": 1431.7
+            "seconds": 30.6524,
+            "writes_per_s": 1305.0
           },
           "lexical_ms": {
-            "p50": 15.52,
-            "p95": 25.4968,
-            "p99": 29.5117,
+            "p50": 17.3432,
+            "p95": 33.0844,
+            "p99": 39.2591,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 145.42,
+          "rss_mb": 81.5,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 0.3023,
-            "p95": 1.2103,
-            "p99": 10.59,
+            "p50": 0.2977,
+            "p95": 1.5615,
+            "p99": 11.8376,
             "samples": 40000
           }
         }
@@ -234,8 +234,8 @@
       "stats": {
         "engine": "infinity-engine",
         "engine_version": "0.1.0",
-        "max_ram_mb": 256,
-        "path": "/tmp/infinitydb-h2h-rust-embedded-d6gb_0b1/store.sqlite",
+        "max_ram_mb": 64,
+        "path": "/tmp/infinitydb-h2h-rust-embedded-t290eil9/store.sqlite",
         "postings": 778948,
         "records": 50001,
         "schema_version": "1",
@@ -248,98 +248,98 @@
     "rust-http": {
       "checkpoints": {
         "1000": {
-          "client_rss_mb": 34.69,
-          "cumulative_ingest_seconds": 0.8069,
+          "client_rss_mb": 35.45,
+          "cumulative_ingest_seconds": 0.9201,
           "db_bytes": 5103864,
           "dense_index_seconds": null,
           "hybrid_ms": {
-            "p50": 1.1505,
-            "p95": 1.4751,
-            "p99": 1.7446,
+            "p50": 1.1721,
+            "p95": 1.987,
+            "p99": 3.9991,
             "samples": 200
           },
           "ingest_delta": {
             "records": 1000,
-            "seconds": 0.8069,
-            "writes_per_s": 1239.3
+            "seconds": 0.9201,
+            "writes_per_s": 1086.9
           },
           "lexical_ms": {
-            "p50": 0.7718,
-            "p95": 1.0737,
-            "p99": 1.8995,
+            "p50": 0.7943,
+            "p95": 1.7823,
+            "p99": 3.1612,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 6.84,
+          "rss_mb": 6.98,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 0.5675,
-            "p95": 1.2284,
-            "p99": 7.1535,
+            "p50": 0.5821,
+            "p95": 1.8877,
+            "p99": 8.3935,
             "samples": 1000
           }
         },
         "10000": {
-          "client_rss_mb": 47.24,
-          "cumulative_ingest_seconds": 9.683,
+          "client_rss_mb": 38.59,
+          "cumulative_ingest_seconds": 11.1079,
           "db_bytes": 12218640,
           "dense_index_seconds": null,
           "hybrid_ms": {
-            "p50": 7.6269,
-            "p95": 10.789,
-            "p99": 12.7672,
+            "p50": 7.68,
+            "p95": 12.5116,
+            "p99": 17.3068,
             "samples": 200
           },
           "ingest_delta": {
             "records": 9000,
-            "seconds": 8.8761,
-            "writes_per_s": 1014.0
+            "seconds": 10.1878,
+            "writes_per_s": 883.4
           },
           "lexical_ms": {
-            "p50": 3.8658,
-            "p95": 6.7183,
-            "p99": 9.2555,
+            "p50": 4.055,
+            "p95": 6.757,
+            "p99": 9.7888,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 15.04,
+          "rss_mb": 15.14,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 0.6105,
-            "p95": 1.6658,
-            "p99": 10.2802,
+            "p50": 0.6472,
+            "p95": 2.3398,
+            "p99": 11.7252,
             "samples": 9000
           }
         },
         "50000": {
-          "client_rss_mb": 103.24,
-          "cumulative_ingest_seconds": 49.4011,
+          "client_rss_mb": 39.54,
+          "cumulative_ingest_seconds": 58.2856,
           "db_bytes": 44470640,
           "dense_index_seconds": null,
           "hybrid_ms": {
-            "p50": 32.562,
-            "p95": 43.6275,
-            "p99": 55.8443,
+            "p50": 36.187,
+            "p95": 56.0602,
+            "p99": 64.349,
             "samples": 200
           },
           "ingest_delta": {
             "records": 40000,
-            "seconds": 39.7181,
-            "writes_per_s": 1007.1
+            "seconds": 47.1777,
+            "writes_per_s": 847.9
           },
           "lexical_ms": {
-            "p50": 16.2446,
-            "p95": 25.487,
-            "p99": 30.0969,
+            "p50": 17.865,
+            "p95": 31.0181,
+            "p99": 38.9945,
             "samples": 200
           },
           "results_returned": 1470,
-          "rss_mb": 51.09,
+          "rss_mb": 51.16,
           "searches_total": 400,
           "single_write_ms": {
-            "p50": 0.6035,
-            "p95": 1.6048,
-            "p99": 10.4813,
+            "p50": 0.6482,
+            "p95": 2.5308,
+            "p99": 12.1956,
             "samples": 40000
           }
         }
@@ -348,7 +348,7 @@
         "engine": "infinity-engine",
         "engine_version": "0.1.0",
         "max_ram_mb": 256,
-        "path": "/tmp/infinitydb-h2h-rust-http-vy_bjwnj/store.sqlite",
+        "path": "/tmp/infinitydb-h2h-rust-http-xubthx2s/store.sqlite",
         "postings": 778948,
         "records": 50001,
         "schema_version": "1",
@@ -362,6 +362,7 @@
   "workload": {
     "embedder": "synthetic-hash",
     "queries_per_checkpoint_per_mode": 200,
+    "rust_embedded_max_ram_mb": 64,
     "semantics": "python: InfinityDB.add + recall (lexical; dense=(embed, model, 1.0) for hybrid); rust: add_memory with vector + search (mode=lexical; hybrid text+vector)",
     "sizes": [
       1000,

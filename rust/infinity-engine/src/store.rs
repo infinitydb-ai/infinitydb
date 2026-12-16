@@ -20,16 +20,19 @@ pub fn open_read_only(path: &str) -> rusqlite::Result<Connection> {
 }
 
 /// Apply WAL and a page cache cap derived from the caller's memory budget.
-/// Half of `max_ram_mb` goes to the SQLite page cache; the engine keeps no
-/// other unbounded in-process cache.
+/// About 75% of `max_ram_mb` goes to the SQLite page cache (in KiB, negative
+/// `cache_size`), leaving headroom for SQ8 scan buffers and BM25 state. The
+/// engine keeps no other unbounded in-process cache, and mmap is off so the
+/// OS does not inflate RSS with mapped file pages.
 pub fn configure(conn: &Connection, max_ram_mb: u32) -> rusqlite::Result<()> {
-    let budget_kb = (max_ram_mb.max(1) as i64) * 1024 / 2;
+    let budget_kb = -((max_ram_mb.max(8) as i64) * 1024 * 3 / 4);
     conn.execute_batch(&format!(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=5000;
          PRAGMA foreign_keys=ON;
-         PRAGMA cache_size=-{budget_kb};"
+         PRAGMA cache_size={budget_kb};
+         PRAGMA mmap_size=0;"
     ))
 }
 
@@ -103,4 +106,37 @@ pub fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
         |row| row.get(0),
     )?;
     Ok(count > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configure_caps_page_cache_and_disables_mmap() {
+        // A file-backed database: PRAGMA mmap_size returns no row for :memory:.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "infinity-store-pragma-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("pragma.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        configure(&conn, 64).unwrap();
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        let mmap_size: i64 = conn
+            .query_row("PRAGMA mmap_size", [], |row| row.get(0))
+            .unwrap();
+        // 75% of 64 MiB = 48 MiB = 49152 KiB, expressed as negative KiB.
+        assert_eq!(cache_size, -49_152);
+        assert_eq!(mmap_size, 0);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -24,6 +24,7 @@ one synthetic workload. It is not a comparison with any other product.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -47,6 +48,7 @@ TENANTS = 10
 DIM = 32
 TOP_K = 5
 EMBED_MODEL = "synthetic-hash"
+RUST_EMBEDDED_MAX_RAM_MB = 64
 
 _SUBJECTS = (
     "refund policy",
@@ -81,16 +83,10 @@ _QUERIES = (
     "customer refund Lisbon",
 )
 
-_TOKEN_VECTORS: dict[str, list[float]] = {}
-
-
-def _token_vector(token: str) -> list[float]:
-    vector = _TOKEN_VECTORS.get(token)
-    if vector is None:
-        digest = hashlib.sha256(token.encode("utf-8")).digest()
-        vector = [((digest[i % len(digest)] / 255.0) * 2.0) - 1.0 for i in range(DIM)]
-        _TOKEN_VECTORS[token] = vector
-    return vector
+@functools.lru_cache(maxsize=4096)
+def _token_vector(token: str) -> tuple[float, ...]:
+    digest = hashlib.sha256(token.encode("utf-8")).digest()
+    return tuple(((digest[i % len(digest)] / 255.0) * 2.0) - 1.0 for i in range(DIM))
 
 
 def embed(texts: list[str]) -> list[list[float]]:
@@ -224,7 +220,9 @@ class _RustAPI:
         from infinitydb.rust_engine import RustInfinityDB
 
         self.db = (
-            RustInfinityDB(url=url) if url is not None else RustInfinityDB(db_path, max_ram_mb=256)
+            RustInfinityDB(url=url)
+            if url is not None
+            else RustInfinityDB(db_path, max_ram_mb=RUST_EMBEDDED_MAX_RAM_MB)
         )
 
     def write(self, text: str, tenant: str, session: str, vector: list[float]) -> None:
@@ -457,6 +455,7 @@ def parent(
             "tenants": TENANTS,
             "vector_dim": DIM,
             "embedder": EMBED_MODEL,
+            "rust_embedded_max_ram_mb": RUST_EMBEDDED_MAX_RAM_MB,
             "queries_per_checkpoint_per_mode": queries,
             "top_k": top_k,
             "sizes": sizes,

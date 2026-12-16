@@ -35,6 +35,24 @@ fn search(engine: &mut Engine, req: SearchRequest) -> infinity_engine::SearchRes
 }
 
 #[test]
+fn memory_budget_caps_page_cache_and_disables_mmap() {
+    let dir = temp_dir("cache");
+    let path = dir.join("cache.sqlite");
+    let conn = infinity_engine::store::open(path.to_str().unwrap(), 64).unwrap();
+    let cache_kib: i64 = conn
+        .query_row("PRAGMA cache_size", [], |row| row.get(0))
+        .unwrap();
+    let mmap_size: i64 = conn
+        .query_row("PRAGMA mmap_size", [], |row| row.get(0))
+        .unwrap();
+    // 75% of 64 MiB = 48 MiB = 49152 KiB, expressed as a negative KiB value.
+    assert_eq!(cache_kib, -49152);
+    assert_eq!(mmap_size, 0);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn write_updates_record_postings_and_stats_together() {
     let mut engine = Engine::in_memory().unwrap();
     add(
