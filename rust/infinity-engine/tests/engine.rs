@@ -328,6 +328,49 @@ fn state_roundtrips_and_expires() {
 }
 
 #[test]
+fn list_state_filters_by_session_and_key_prefix_and_hides_expired() {
+    let mut engine = Engine::in_memory().unwrap();
+    engine
+        .set_state("lg", "/acme/alice", "diet", &json!({"v": 1}), None)
+        .unwrap();
+    engine
+        .set_state("lg", "/acme/alice", "editor", &json!({"v": 2}), None)
+        .unwrap();
+    engine
+        .set_state("lg", "/acme/bob", "diet", &json!({"v": 3}), None)
+        .unwrap();
+    engine
+        .set_state("lg", "/acme/username", "diet", &json!({"v": 4}), None)
+        .unwrap();
+    engine
+        .set_state("lg", "/acme/alice", "gone", &json!({"v": 5}), Some(-1))
+        .unwrap();
+
+    let alice = engine.list_state("lg", Some("/acme/alice"), None).unwrap();
+    let keys: Vec<&str> = alice["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, vec!["diet", "editor"]);
+
+    let by_key = engine
+        .list_state("lg", Some("/acme/alice"), Some("ed"))
+        .unwrap();
+    assert_eq!(by_key["entries"].as_array().unwrap().len(), 1);
+
+    let acme = engine.list_state("lg", Some("/acme"), None).unwrap();
+    assert_eq!(acme["entries"].as_array().unwrap().len(), 4);
+
+    let root = engine.list_state("lg", Some("/"), None).unwrap();
+    assert_eq!(root["entries"].as_array().unwrap().len(), 4);
+
+    let other = engine.list_state("other", None, None).unwrap();
+    assert_eq!(other["entries"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn namespaces_and_tenant_delete() {
     let mut engine = Engine::in_memory().unwrap();
     add(&mut engine, "alice", Some("s1"), "one");

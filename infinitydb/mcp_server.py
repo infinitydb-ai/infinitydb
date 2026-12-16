@@ -53,7 +53,11 @@ def open_db(path: str) -> InfinityDB:
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
-    return InfinityDB(path)
+    # Opt-in: INFINITYDB_BACKEND=rust serves the flat memory tools from the
+    # Rust unified engine; it falls back to the legacy engine with a warning
+    # when the shared library is not built. L0-L6 tools then raise clearly.
+    backend = os.environ.get("INFINITYDB_BACKEND", "python").strip().lower() or "python"
+    return InfinityDB(path, backend=backend)
 
 
 DB_PATH = default_db_path()

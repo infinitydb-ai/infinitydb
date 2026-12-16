@@ -30,7 +30,7 @@ pub fn router(engine: Arc<Mutex<Engine>>, api_key: Option<String>) -> Router {
         .route("/v1/memories", post(add_memory))
         .route("/v1/memories/{id}", axum::routing::delete(delete_memory))
         .route("/v1/search", get(search_get).post(search_post))
-        .route("/v1/state", put(put_state))
+        .route("/v1/state", put(put_state).get(list_state))
         .route(
             "/v1/state/{tenant}/{session}/{key}",
             get(get_state).delete(delete_state),
@@ -203,6 +203,25 @@ async fn put_state(
         engine.set_state(&tenant, &session, &body.key, &body.value, body.ttl_seconds)
     }) {
         Ok(entry) => Json(json!({"entry": entry})).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn list_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = guard(&state, &headers) {
+        return resp;
+    }
+    let tenant = query.get("tenant").map(String::as_str).unwrap_or("");
+    let session_prefix = query.get("session_prefix").map(String::as_str);
+    let key_prefix = query.get("key_prefix").map(String::as_str);
+    match with_engine(&state, |engine| {
+        engine.list_state(tenant, session_prefix, key_prefix)
+    }) {
+        Ok(entries) => Json(entries).into_response(),
         Err(resp) => resp,
     }
 }

@@ -182,6 +182,12 @@ fn prune_tx(tx: &Transaction<'_>, now: f64) -> rusqlite::Result<usize> {
     Ok(ids.len())
 }
 
+fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
     Ok(Record {
         id: row.get(0)?,
@@ -808,6 +814,61 @@ impl Engine {
             params![tenant, session, key],
         )?;
         Ok(removed > 0)
+    }
+
+    /// Live state entries for one tenant, optionally narrowed to a session
+    /// prefix (segment boundary, so `/a/b` does not match `/a/bc`) and a key
+    /// prefix. Used by the LangGraph catalog, which keeps its items in `kv`.
+    pub fn list_state(
+        &self,
+        tenant: &str,
+        session_prefix: Option<&str>,
+        key_prefix: Option<&str>,
+    ) -> Result<Value> {
+        let tenant = if tenant.is_empty() { "default" } else { tenant };
+        let now = now();
+        let like = session_prefix.map(|p| {
+            if p.ends_with('/') {
+                format!("{}%", escape_like(p))
+            } else {
+                format!("{}/%", escape_like(p))
+            }
+        });
+        let mut stmt = self.conn.prepare(
+            "SELECT tenant, session, key, value, updated_at, expires_at FROM kv
+             WHERE tenant = ?1 AND (expires_at IS NULL OR expires_at > ?2)
+               AND (?3 IS NULL OR session = ?3 OR session LIKE ?4 ESCAPE '\\')
+             ORDER BY session, key",
+        )?;
+        let rows = stmt.query_map(params![tenant, now, session_prefix, like], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+                r.get::<_, Option<f64>>(5)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (tenant, session, key, text, updated_at, expires_at) = row?;
+            if let Some(prefix) = key_prefix {
+                if !key.starts_with(prefix) {
+                    continue;
+                }
+            }
+            let value: Value = serde_json::from_str(&text)?;
+            entries.push(json!({
+                "tenant": tenant,
+                "session": session,
+                "key": key,
+                "value": value,
+                "updated_at": updated_at,
+                "expires_at": expires_at
+            }));
+        }
+        Ok(json!({"entries": entries}))
     }
 
     pub fn namespaces(&self) -> Result<Value> {

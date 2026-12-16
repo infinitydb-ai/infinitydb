@@ -58,6 +58,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_records_scope ON records(tenant, session, kind);
         CREATE INDEX IF NOT EXISTS idx_records_created ON records(created_at);
+        -- Expiry is checked on the write and search paths; without these two
+        -- indexes every prune is a full scan, which makes ingest quadratic.
+        CREATE INDEX IF NOT EXISTS idx_records_expires ON records(expires_at);
 
         -- BM25 inverted index. Written in the same transaction as the record.
         CREATE TABLE IF NOT EXISTS postings (
@@ -83,6 +86,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             expires_at REAL,
             PRIMARY KEY (tenant, session, key)
         );
+        CREATE INDEX IF NOT EXISTS idx_kv_expires ON kv(expires_at);
         "#,
     )?;
     conn.execute(

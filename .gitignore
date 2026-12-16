@@ -9,6 +9,7 @@ node_modules/
 dist/
 build/
 *.egg-info/
+*.whl
 .npmrc
 *.tgz
 

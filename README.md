@@ -86,6 +86,8 @@ print(mem.search("project code?", user_id="sarah_c", limit=3))
 
 No key, no network, `dependencies = []`. The full L0–L6 engine is `InfinityDB("agent_memory.db")`; see [docs/API.md](docs/API.md).
 
+An optional Rust unified engine (BM25 + SQ8 vectors + key-value state in one SQLite file) sits behind the same class: `InfinityDB("agent_memory.db", backend="rust")`, or `InfinityDBStore(db_path=..., backend="rust")` for LangGraph, or `INFINITYDB_BACKEND=rust infinitydb-mcp`. It covers the flat memory calls and refuses the graph features with a clear error; the Python engine stays the default and the fallback. Build with `cargo build --release` in `rust/infinity-engine`, or run `infinitydb-engine serve` for HTTP + MCP; see [docs/RUST_ENGINE.md](docs/RUST_ENGINE.md).
+
 <p align="center">
   <img src="assets/demo.svg" alt="Terminal session: python -m infinitydb.demo prints ingest timings, answers three questions from extracted facts, then shows stored facts, proofs, backend and total recall time." width="820"/>
 </p>
@@ -117,6 +119,8 @@ Measured 2026-11-10 on one 8-vCPU CPU-only host, all 10 conversations, 1,986 que
 - Retrieves **+15.0% relative** more evidence and puts the gold answer in context **+41% relative** more often than mem0's no-LLM mode, at **~72× faster ingestion** and **~12× lower search latency** — with ~2.2× more context by default.
 - The context gap is closable: `recall(..., budget_tokens=N)` packs into a word budget. At mem0's ~320-word context, InfinityDB still leads on evidence recall (0.696 vs 0.678) and finds the gold answer 24% more often.
 - Scoped recall holds in a crowded store: pooling all ten conversations drops recall from 0.8480 to 0.733, and `session_id=` restores **0.8480** — identical to ten separate databases, at 40 ms p50 across a 10× larger corpus.
+
+**Rust unified engine, head-to-head with the Python engine (synthetic, not LoCoMo).** Measured 2026-12-16 on one 4-vCPU Linux x86_64 host, 10 tenants, 32-dim hash vectors, 200 queries per mode per size, top-5; full table and limits in [docs/RUST_ENGINE.md](docs/RUST_ENGINE.md#measured), raw JSON in `benchmarks/rust_head_to_head_results.json`. At 50,000 records, `RustInfinityDB` (embedded) ran lexical search at 15.5 ms p50 vs 83.4 ms for the Python engine, hybrid search at 31.8 ms vs 79.8 ms, and ingested at 1,432 records/s vs 627/s (including the Python-side embedder for Rust), in a 44.5 MB store vs 101.8 MB. Embedded peak RSS was higher for Rust at 50k (145.4 MB vs 123.5 MB); the HTTP server process peaked at 51.1 MB and served hybrid search at 32.6 ms p50. These are two implementations of this project, not a third-party comparison.
 
 **What these numbers do not say:** one dataset, one host, no held-out split, no independent reproduction. Zep/Graphiti and Letta were not run (graph database plus credentials this environment does not have). TencentDB appears only in its documented keyword mode. `qa_f1` is 0 in every committed run because no reader model was available, so no answer-accuracy claim is made. Read [docs/POSITIONING.md](docs/POSITIONING.md) before quoting any number here.
 

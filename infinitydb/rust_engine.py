@@ -8,9 +8,9 @@ Two modes share one API:
 * **Networked**: ``RustInfinityDB(url="http://localhost:8080", api_key="...")``
   talks to ``infinitydb-engine serve`` over HTTP with the standard library only.
 
-The library is built with ``cargo build --release`` inside
-``rust/infinity-engine``. Set ``INFINITYDB_ENGINE_LIB`` to point at the shared
-library explicitly.
+Library discovery order: ``INFINITYDB_ENGINE_LIB``, the native library
+bundled in an installed wheel (``infinitydb/_native/``), then the build output
+of ``cargo build --release`` inside ``rust/infinity-engine``.
 """
 
 from __future__ import annotations
@@ -38,7 +38,10 @@ def _candidate_libraries() -> Iterator[Path]:
     env = os.environ.get("INFINITYDB_ENGINE_LIB")
     if env:
         yield Path(env)
-    root = Path(__file__).resolve().parent.parent
+    package = Path(__file__).resolve().parent
+    for name in _LIB_NAMES:
+        yield package / "_native" / name
+    root = package.parent
     for sub in ("release", "debug"):
         directory = root / "rust" / "infinity-engine" / "target" / sub
         for name in _LIB_NAMES:
@@ -190,6 +193,7 @@ class RustInfinityDB:
         kind: str | None = None,
         ttl_seconds: int | None = None,
         vector: list[float] | None = None,
+        created_at: float | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"content": content}
         for key, value in (
@@ -199,6 +203,7 @@ class RustInfinityDB:
             ("kind", kind),
             ("ttl_seconds", ttl_seconds),
             ("vector", vector),
+            ("created_at", created_at),
         ):
             if value is not None:
                 params[key] = value
@@ -285,6 +290,49 @@ class RustInfinityDB:
         reply = self._call_remote("GET", f"/v1/state/{quoted}")
         entry = reply["entry"]
         return None if entry is None else entry["value"]
+
+    def get_state_entry(
+        self, key: str, *, tenant: str = "default", session: str = "default"
+    ) -> dict[str, Any] | None:
+        """The full state entry (value, updated_at, expires_at), or ``None``."""
+        if self.embedded:
+            return self._call_embedded(
+                "get_state", tenant=tenant, session=session, key=key
+            )["entry"]
+        quoted = "/".join(
+            urllib.parse.quote(part, safe="") for part in (tenant, session, key)
+        )
+        return self._call_remote("GET", f"/v1/state/{quoted}")["entry"]
+
+    def list_state(
+        self,
+        *,
+        tenant: str = "default",
+        session_prefix: str | None = None,
+        key_prefix: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Live state entries for one tenant, filtered by session/key prefix."""
+        if self.embedded:
+            result = self._call_embedded(
+                "list_state",
+                tenant=tenant,
+                session_prefix=session_prefix,
+                key_prefix=key_prefix,
+            )
+            return result["entries"]
+        query: dict[str, str] = {"tenant": tenant}
+        if session_prefix is not None:
+            query["session_prefix"] = session_prefix
+        if key_prefix is not None:
+            query["key_prefix"] = key_prefix
+        suffix = urllib.parse.urlencode(query)
+        return self._call_remote("GET", f"/v1/state?{suffix}")["entries"]
+
+    def delete_tenant(self, tenant: str) -> dict[str, Any]:
+        """Delete every record and state entry for one tenant (embedded only)."""
+        if not self.embedded:
+            raise NotImplementedError("delete_tenant is available in embedded mode only")
+        return self._call_embedded("delete_tenant", tenant=tenant)
 
     def delete_state(
         self, key: str, *, tenant: str = "default", session: str = "default"

@@ -24,6 +24,7 @@ import hashlib
 import json
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,6 +179,52 @@ class InfinityDBStore(BaseStore):
     # The catalog implements expiry and refresh, so the store advertises it.
     supports_ttl = True
 
+    def __new__(
+        cls,
+        db_path: str | Path | None = None,
+        *,
+        backend: str = "python",
+        **options: Any,
+    ) -> Any:
+        """Return a :class:`RustInfinityDBStore` when ``backend="rust"`` and built.
+
+        Falls back to this class with a warning when the engine library is not
+        compiled, so ``backend="rust"`` never changes an import or a call site.
+        """
+        if backend not in ("python", "rust"):
+            raise ValueError("backend must be 'python' or 'rust'")
+        if backend == "rust":
+            if options.get("dsn") is not None:
+                raise ValueError(
+                    "backend='rust' uses one SQLite file; dsn is not supported"
+                )
+            unsupported = {
+                key: value
+                for key, value in options.items()
+                if key not in ("max_ram_mb", "text_fields")
+            }
+            if unsupported:
+                names = ", ".join(sorted(unsupported))
+                raise NotImplementedError(
+                    f"backend='rust' store does not implement option(s): {names}"
+                )
+            from infinitydb.rust_engine import engine_library_available
+
+            if engine_library_available():
+                rust_options = {
+                    key: options[key]
+                    for key in ("max_ram_mb", "text_fields")
+                    if key in options
+                }
+                return RustInfinityDBStore(db_path=db_path, **rust_options)
+            warnings.warn(
+                "backend='rust' requested but the infinity-engine shared library is not "
+                "built; falling back to the legacy Python store",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return super().__new__(cls)
+
     def __init__(
         self,
         db_path: str | Path | None = None,
@@ -190,12 +237,14 @@ class InfinityDBStore(BaseStore):
         dense: Any = None,
         reinforce_on_search: bool = True,
         text_fields: list[str] | None = None,
+        backend: str = "python",
     ) -> None:
         if db_path is None and dsn is None:
             db_path = ":memory:"
         if db_path is not None and dsn is not None:
             raise ValueError("pass either db_path (SQLite) or dsn (PostgreSQL), not both")
 
+        self.backend = "python"
         self._db_path = str(db_path) if db_path is not None else None
         self._dsn = dsn
         self._tenant_id = tenant_id
@@ -561,3 +610,331 @@ class InfinityDBStore(BaseStore):
                 (time.time(),),
             )
         ]
+
+
+# ---------------------------------------------------------------------------
+# Rust unified-engine backend (backend="rust")
+# ---------------------------------------------------------------------------
+
+_RUST_TENANT = "lg_store"
+_RUST_KIND = "langgraph"
+
+
+def _namespace_to_session(namespace: tuple[str, ...]) -> str:
+    """Encode a namespace tuple as a state session; the leading slash makes the
+    root ``/`` and keeps segment-prefix matching exact (``/a`` matches ``/a/b``,
+    not ``/ab``).
+    """
+    return "/" + "/".join(namespace)
+
+
+def _session_to_namespace(session: str) -> tuple[str, ...]:
+    rest = session[1:] if session.startswith("/") else session
+    return tuple(rest.split("/")) if rest else ()
+
+
+class RustInfinityDBStore(BaseStore):
+    """A LangGraph ``BaseStore`` backed by the Rust unified engine (embedded).
+
+    The item catalog lives in the engine's key-value state (tenant
+    ``lg_store``). Each indexed item also has one engine record keyed by its
+    namespace and item key, so search uses the engine's BM25 ranking with the
+    same namespace scoping and metadata filters as the Python store. TTL is
+    kept in the item envelope so sub-second LangGraph TTLs work.
+    """
+
+    supports_ttl = True
+
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        max_ram_mb: int = 256,
+        text_fields: list[str] | None = None,
+    ) -> None:
+        from infinitydb.rust_engine import RustInfinityDB
+
+        if db_path is None:
+            db_path = ":memory:"
+        self._db_path = str(db_path)
+        self._text_fields = text_fields
+        self.backend = "rust"
+        self._engine = RustInfinityDB(db_path, max_ram_mb=max_ram_mb)
+        self._lock = threading.RLock()
+        self._closed = False
+
+    # -- lifecycle -------------------------------------------------------
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._engine.close()
+
+    def __enter__(self) -> "RustInfinityDBStore":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    # -- BaseStore entrypoints -------------------------------------------
+
+    def batch(self, ops: Iterable[Op]) -> list[Result]:
+        results: list[Result] = []
+        with self._lock:
+            for op in ops:
+                if isinstance(op, GetOp):
+                    results.append(self._handle_get(op))
+                elif isinstance(op, PutOp):
+                    self._handle_put(op)
+                    results.append(None)
+                elif isinstance(op, SearchOp):
+                    results.append(self._handle_search(op))
+                elif isinstance(op, ListNamespacesOp):
+                    results.append(self._handle_list_namespaces(op))
+                else:
+                    raise TypeError(f"Unsupported BaseStore operation: {type(op)!r}")
+        return results
+
+    async def abatch(self, ops: Iterable[Op]) -> list[Result]:
+        op_list = list(ops)
+        return await asyncio.to_thread(self.batch, op_list)
+
+    # -- helpers ---------------------------------------------------------
+
+    def _extract_indexable_text(
+        self,
+        key: str,
+        value: dict[str, Any],
+        index: bool | list[str] | None,
+    ) -> str | None:
+        if index is False:
+            return None
+        fields: list[str] | None = None
+        if isinstance(index, list):
+            fields = index
+        elif self._text_fields is not None:
+            fields = self._text_fields
+        if fields:
+            parts = [
+                f"{field}: {value[field]}" for field in fields if value.get(field) is not None
+            ]
+        else:
+            parts = [f"{name}: {val}" for name, val in value.items() if val is not None]
+        if not parts:
+            return None
+        return f"[{key}] " + " | ".join(parts)
+
+    @staticmethod
+    def _memory_id(namespace: tuple[str, ...], key: str) -> str:
+        return f"lg:{_namespace_to_session(namespace)}:{key}"
+
+    @staticmethod
+    def _live_envelope(entry: dict[str, Any], now_ts: float) -> dict[str, Any] | None:
+        envelope = entry.get("value")
+        if not isinstance(envelope, dict) or "value" not in envelope:
+            return None
+        expires_at = envelope.get("expires_at")
+        if expires_at is not None and expires_at <= now_ts:
+            return None
+        return envelope
+
+    def _delete_item(self, namespace: tuple[str, ...], key: str) -> None:
+        self._engine.delete_state(
+            key, tenant=_RUST_TENANT, session=_namespace_to_session(namespace)
+        )
+        self._engine.delete_memory(
+            self._memory_id(namespace, key), tenant=_namespace_to_user_id(namespace)
+        )
+
+    # -- operations ------------------------------------------------------
+
+    def _handle_get(self, op: GetOp) -> Item | None:
+        namespace = op.namespace
+        session = _namespace_to_session(namespace)
+        now_ts = time.time()
+        entry = self._engine.get_state_entry(op.key, tenant=_RUST_TENANT, session=session)
+        envelope = None if entry is None else self._live_envelope(entry, now_ts)
+        if envelope is None:
+            if entry is not None:
+                self._delete_item(namespace, op.key)
+            return None
+
+        if op.refresh_ttl and envelope.get("expires_at") is not None:
+            window = envelope.get("ttl_seconds") or max(
+                envelope["expires_at"] - envelope["updated_at"], 60.0
+            )
+            envelope = dict(envelope)
+            envelope["expires_at"] = now_ts + window
+            self._engine.set_state(op.key, envelope, tenant=_RUST_TENANT, session=session)
+
+        return Item(
+            value=envelope["value"],
+            key=op.key,
+            namespace=namespace,
+            created_at=datetime.fromtimestamp(envelope["created_at"], tz=timezone.utc),
+            updated_at=datetime.fromtimestamp(envelope["updated_at"], tz=timezone.utc),
+        )
+
+    def _handle_put(self, op: PutOp) -> None:
+        namespace = op.namespace
+        session = _namespace_to_session(namespace)
+
+        if op.value is None:
+            self._delete_item(namespace, op.key)
+            return
+
+        now_ts = time.time()
+        existing_entry = self._engine.get_state_entry(
+            op.key, tenant=_RUST_TENANT, session=session
+        )
+        existing = (
+            None
+            if existing_entry is None
+            else self._live_envelope(existing_entry, now_ts)
+        )
+        created_at = existing["created_at"] if existing is not None else now_ts
+        ttl_seconds = float(op.ttl) * 60.0 if op.ttl is not None else None
+        expires_at = now_ts + ttl_seconds if ttl_seconds is not None else None
+        envelope = {
+            "value": op.value,
+            "created_at": created_at,
+            "updated_at": now_ts,
+            "ttl_seconds": ttl_seconds,
+            "expires_at": expires_at,
+        }
+        self._engine.set_state(op.key, envelope, tenant=_RUST_TENANT, session=session)
+
+        tenant = _namespace_to_user_id(namespace)
+        memory_id = self._memory_id(namespace, op.key)
+        indexable = self._extract_indexable_text(op.key, op.value, op.index)
+        if indexable:
+            self._engine.add_memory(
+                f"memory[{op.key}]: {indexable}",
+                memory_id=memory_id,
+                tenant=tenant,
+                session=session,
+                kind=_RUST_KIND,
+            )
+        else:
+            self._engine.delete_memory(memory_id, tenant=tenant)
+
+    def _handle_search(self, op: SearchOp) -> list[SearchItem]:
+        now_ts = time.time()
+        entries = self._engine.list_state(
+            tenant=_RUST_TENANT,
+            session_prefix=_namespace_to_session(op.namespace_prefix),
+        )
+        candidates: list[tuple[tuple[str, ...], str, dict[str, Any]]] = []
+        for entry in entries:
+            envelope = self._live_envelope(entry, now_ts)
+            if envelope is None:
+                continue
+            candidates.append(
+                (_session_to_namespace(entry["session"]), entry["key"], envelope)
+            )
+        if not candidates:
+            return []
+
+        filtered: list[tuple[tuple[str, ...], str, dict[str, Any], float, float]] = []
+        for namespace, key, envelope in candidates:
+            value = envelope["value"]
+            if _matches_filter(value, op.filter):
+                filtered.append(
+                    (namespace, key, value, envelope["created_at"], envelope["updated_at"])
+                )
+        if not filtered:
+            return []
+
+        if not op.query or not op.query.strip():
+            filtered.sort(key=lambda row: row[4], reverse=True)
+            page = filtered[op.offset : op.offset + op.limit]
+            return [
+                SearchItem(
+                    namespace=namespace,
+                    key=key,
+                    value=value,
+                    created_at=datetime.fromtimestamp(created_at, tz=timezone.utc),
+                    updated_at=datetime.fromtimestamp(updated_at, tz=timezone.utc),
+                    score=1.0,
+                )
+                for namespace, key, value, created_at, updated_at in page
+            ]
+
+        key_scores = self._recall_scores(op, filtered)
+        query_terms = {term for term in op.query.lower().split() if len(term) > 1}
+        scored: list[tuple[float, tuple[str, ...], str, dict[str, Any], float, float]] = []
+        for namespace, key, value, created_at, updated_at in filtered:
+            score = key_scores.get((namespace, key), 0.0)
+            if score == 0.0 and query_terms:
+                blob = f"{key} {json.dumps(value, default=str)}".lower()
+                overlap = sum(1 for term in query_terms if term in blob)
+                if overlap:
+                    score = 0.01 * (overlap / len(query_terms))
+            if score > 0.0:
+                scored.append((score, namespace, key, value, created_at, updated_at))
+
+        scored.sort(key=lambda row: (row[0], row[5]), reverse=True)
+        page = scored[op.offset : op.offset + op.limit]
+        return [
+            SearchItem(
+                namespace=namespace,
+                key=key,
+                value=value,
+                created_at=datetime.fromtimestamp(created_at, tz=timezone.utc),
+                updated_at=datetime.fromtimestamp(updated_at, tz=timezone.utc),
+                score=round(score, 6),
+            )
+            for score, namespace, key, value, created_at, updated_at in page
+        ]
+
+    def _recall_scores(
+        self,
+        op: SearchOp,
+        filtered: list[tuple[tuple[str, ...], str, dict[str, Any], float, float]],
+    ) -> dict[tuple[tuple[str, ...], str], float]:
+        """Rank each namespace's indexed records with the Rust engine."""
+        scores: dict[tuple[tuple[str, ...], str], float] = {}
+        for namespace in sorted({row[0] for row in filtered}):
+            keys = {row[1] for row in filtered if row[0] == namespace}
+            response = self._engine.search(
+                op.query,
+                tenant=_namespace_to_user_id(namespace),
+                kind=_RUST_KIND,
+                limit=max(op.limit + op.offset, 10),
+            )
+            for rank, entry in enumerate(response.get("results", [])):
+                content = str(entry.get("content", ""))
+                raw_score = float(entry.get("score", 1.0 / (rank + 1)))
+                for key in keys:
+                    if f"[{key}]" in content and raw_score > scores.get((namespace, key), 0.0):
+                        scores[(namespace, key)] = raw_score
+        return scores
+
+    def _handle_list_namespaces(self, op: ListNamespacesOp) -> list[tuple[str, ...]]:
+        now_ts = time.time()
+        entries = self._engine.list_state(tenant=_RUST_TENANT)
+        sessions = sorted(
+            {
+                entry["session"]
+                for entry in entries
+                if self._live_envelope(entry, now_ts) is not None
+            }
+        )
+        parsed = [_session_to_namespace(session) for session in sessions]
+
+        if op.match_conditions:
+            parsed = [
+                namespace
+                for namespace in parsed
+                if all(
+                    _matches_namespace_condition(namespace, condition)
+                    for condition in op.match_conditions
+                )
+            ]
+        if op.max_depth is not None:
+            parsed = sorted({namespace[: op.max_depth] for namespace in parsed})
+        else:
+            parsed = sorted(set(parsed))
+        return parsed[op.offset : op.offset + op.limit]

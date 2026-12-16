@@ -83,6 +83,21 @@ fn dispatch(engine: &mut Engine, request: &Value) -> Result<Value, String> {
             let tenant = params.get("tenant").and_then(|v| v.as_str());
             Ok(json!({"deleted": engine.delete_memory(id, tenant).map_err(to_err)?}))
         }
+        "list_state" => {
+            let tenant = params.get("tenant").and_then(|v| v.as_str()).unwrap_or("");
+            let session_prefix = params.get("session_prefix").and_then(|v| v.as_str());
+            let key_prefix = params.get("key_prefix").and_then(|v| v.as_str());
+            Ok(engine
+                .list_state(tenant, session_prefix, key_prefix)
+                .map_err(to_err)?)
+        }
+        "delete_tenant" => {
+            let tenant = params
+                .get("tenant")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing tenant".to_string())?;
+            Ok(engine.delete_tenant(tenant).map_err(to_err)?)
+        }
         "namespaces" => Ok(engine.namespaces().map_err(to_err)?),
         "stats" => Ok(engine.stats().map_err(to_err)?),
         "prune_expired" => Ok(json!({"pruned": engine.prune_expired().map_err(to_err)?})),

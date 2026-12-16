@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import re
+import warnings
 from array import array
 from collections import Counter
 
@@ -318,6 +319,40 @@ class InfinityDB:
     persona conflict resolution, enterprise policies, and cryptographic proof chains.
     """
 
+    def __new__(
+        cls,
+        db_path: str = ":memory:",
+        *,
+        dsn: str | None = None,
+        backend: str = "python",
+        **_options: Any,
+    ) -> "InfinityDB":
+        """Return a :class:`RustBackend` when ``backend="rust"`` and built.
+
+        The legacy Python engine is the default and the fallback: if the
+        ``infinity-engine`` shared library is not built, a warning is emitted
+        and the legacy engine opens the file instead.
+        """
+        if backend not in ("python", "rust"):
+            raise ValueError("backend must be 'python' or 'rust'")
+        if backend == "rust":
+            if dsn is not None:
+                raise ValueError(
+                    "backend='rust' stores one SQLite file; it cannot use a PostgreSQL dsn"
+                )
+            from infinitydb.core.rust_backend import open_rust_backend
+
+            rust = open_rust_backend(db_path)
+            if rust is not None:
+                return rust  # type: ignore[return-value]
+            warnings.warn(
+                "backend='rust' requested but the infinity-engine shared library is not "
+                "built; falling back to the legacy Python engine (legacy SQLite format)",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return super().__new__(cls)
+
     def __init__(
         self,
         db_path: str = ":memory:",
@@ -328,6 +363,7 @@ class InfinityDB:
         auto_consolidate_every: int | None = None,
         auto_consolidate_tau: float = DEFAULT_TAU,
         writer_id: str | None = None,
+        backend: str = "python",
     ) -> None:
         """Open the engine on SQLite (``db_path``) or PostgreSQL (``dsn``).
 
@@ -355,6 +391,14 @@ class InfinityDB:
         it, which is what makes a cross-writer order provable
         (``timeline()`` / ``verify_total_order()``).
 
+        ``backend="rust"`` returns a :class:`infinitydb.core.rust_backend.RustBackend`
+        backed by the compiled Rust unified engine (``rust/infinity-engine``)
+        when its shared library is built. That backend implements the flat
+        memory calls (``add``, ``recall``, ``put``/``get``/``delete``, ``stats``)
+        over one SQLite file and raises ``NotImplementedError`` for the L0-L6
+        graph features. With ``backend="python"`` (the default) this class is
+        unchanged.
+
         ``auto_consolidate_every`` turns the consolidation pass into a schedule:
         after every N successful ``add()`` calls for a user, the engine runs
         ``consolidate(tau=auto_consolidate_tau)`` for that user itself. The
@@ -379,6 +423,7 @@ class InfinityDB:
             or not 0.0 <= float(auto_consolidate_tau) <= 1.0
         ):
             raise ValueError("auto_consolidate_tau must be a finite number in [0, 1]")
+        self.backend = "python"
         self.auto_consolidate_every = auto_consolidate_every
         self.auto_consolidate_tau = float(auto_consolidate_tau)
         # The most recent scheduled pass, so a caller can see what ran and when.
