@@ -52,11 +52,15 @@ jobs:
         run: |
           python3 -m venv .venv-smoke
           .venv-smoke/bin/pip install --no-deps dist/*.whl
-          .venv-smoke/bin/python - <<'PY'
+          # -I keeps the repo checkout on the cwd out of sys.path, so the
+          # import comes from the installed wheel, not the source tree.
+          .venv-smoke/bin/python -I - <<'PY'
+          from pathlib import Path
           from infinitydb.rust_engine import RustInfinityDB, engine_library_path
 
-          lib = str(engine_library_path())
-          assert "/site-packages/infinitydb/_native/" in lib, lib
+          lib = engine_library_path()
+          assert lib is not None and lib.parent.name == "_native", lib
+          assert "site-packages" in str(lib), lib
           with RustInfinityDB(":memory:") as db:
               record = db.add_memory("smoke test", tenant="t")
               assert record["external_id"]
@@ -94,11 +98,15 @@ jobs:
         run: |
           python3 -m venv .venv-smoke
           .venv-smoke/bin/pip install --no-deps dist/*.whl
-          .venv-smoke/bin/python - <<'PY'
+          # -I keeps the repo checkout on the cwd out of sys.path, so the
+          # import comes from the installed wheel, not the source tree.
+          .venv-smoke/bin/python -I - <<'PY'
+          from pathlib import Path
           from infinitydb.rust_engine import RustInfinityDB, engine_library_path
 
-          lib = str(engine_library_path())
-          assert "/site-packages/infinitydb/_native/" in lib, lib
+          lib = engine_library_path()
+          assert lib is not None and lib.parent.name == "_native", lib
+          assert "site-packages" in str(lib), lib
           with RustInfinityDB(":memory:") as db:
               record = db.add_memory("smoke test", tenant="t")
               assert record["external_id"]
@@ -144,11 +152,15 @@ jobs:
         run: |
           python -m venv .venv-smoke
           .venv-smoke/Scripts/pip install --no-deps dist/*.whl
-          .venv-smoke/Scripts/python - <<'PY'
+          # -I keeps the repo checkout on the cwd out of sys.path, so the
+          # import comes from the installed wheel, not the source tree.
+          .venv-smoke/Scripts/python -I - <<'PY'
+          from pathlib import Path
           from infinitydb.rust_engine import RustInfinityDB, engine_library_path
 
-          lib = str(engine_library_path())
-          assert "site-packages" in lib and "infinitydb" in lib and "_native" in lib, lib
+          lib = engine_library_path()
+          assert lib is not None and lib.parent.name == "_native", lib
+          assert "site-packages" in str(lib), lib
           with RustInfinityDB(":memory:") as db:
               record = db.add_memory("smoke test", tenant="t")
               assert record["external_id"]
