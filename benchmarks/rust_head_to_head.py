@@ -1,10 +1,15 @@
 """Reproducible head-to-head: legacy Python InfinityDB vs the Rust engine.
 
-Compares three ways to run the same synthetic workload on this machine:
+Compares these ways to run the same synthetic workload on this machine:
 
 * ``python``        - legacy ``InfinityDB`` (SQLite, Python);
 * ``rust-embedded`` - ``RustInfinityDB`` embedded through the C ABI / ctypes;
-* ``rust-http``     - ``RustInfinityDB`` talking to ``infinitydb-engine serve``.
+* ``rust-http``     - ``RustInfinityDB`` talking to ``infinitydb-engine serve``;
+* ``sqlite-vec``    - optional external baseline (``--include-external``):
+  one SQLite file with an FTS5 table for lexical search and a ``sqlite-vec``
+  ``vec0`` table for dense search, fused with Reciprocal Rank Fusion (k=60).
+  It needs ``pip install sqlite-vec`` and is a library stack, not a full
+  agent-memory product.
 
 Each system runs in its own child process, so peak RSS (``VmHWM``) is per
 system. For ``rust-http`` the server runs in a grandchild process and its RSS
@@ -17,8 +22,11 @@ Run from the repository root::
         --output benchmarks/rust_head_to_head_results.json
 
 Requires the Rust engine to be built (``cargo build --release`` in
-``rust/infinity-engine``). This measures two implementations of one project on
-one synthetic workload. It is not a comparison with any other product.
+``rust/infinity-engine``). The ``python``, ``rust-embedded`` and ``rust-http``
+rows measure three implementations of one project. The optional
+``sqlite-vec`` row is a third-party local stack (SQLite FTS5 + sqlite-vec)
+on the same workload and machine. No vendor memory product is measured here,
+and no result is a LoCoMo / LongMemEval accuracy score.
 """
 
 from __future__ import annotations
@@ -248,6 +256,121 @@ class _RustAPI:
         self.db.close()
 
 
+class _SqliteVecFTSAPI:
+    """External baseline: SQLite FTS5 (BM25) + sqlite-vec vec0 (cosine).
+
+    One connection, one file, one rowid space across both virtual tables.
+    Each write commits a transaction to both tables. Hybrid search runs one
+    FTS5 query and one vec0 KNN query inside the tenant partition, then fuses
+    the two ranked lists with Reciprocal Rank Fusion (k=60) and keeps top_k.
+    """
+
+    _HYBRID_DEPTH = 20
+    _RRF_K = 60
+
+    def __init__(self, db_path: str) -> None:
+        import sqlite3
+
+        import sqlite_vec
+
+        self._sqlite3 = sqlite3
+        self._sqlite_vec = sqlite_vec
+        self.db = sqlite3.connect(db_path, isolation_level=None)
+        self.db.enable_load_extension(True)
+        sqlite_vec.load(self.db)
+        self.db.enable_load_extension(False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute(
+            "CREATE VIRTUAL TABLE mem_fts USING fts5("
+            "tenant UNINDEXED, text, tokenize='unicode61')"
+        )
+        self.db.execute(
+            f"CREATE VIRTUAL TABLE mem_vec USING vec0("
+            f"tenant text partition key, embedding float[{DIM}] "
+            f"distance_metric=cosine)"
+        )
+        self._next_rowid = 0
+
+    def write(self, text: str, tenant: str, session: str, vector: list[float]) -> None:
+        self._next_rowid += 1
+        rowid = self._next_rowid
+        self.db.execute("BEGIN")
+        self.db.execute(
+            "INSERT INTO mem_fts(rowid, tenant, text) VALUES (?, ?, ?)",
+            (rowid, tenant, text),
+        )
+        self.db.execute(
+            "INSERT INTO mem_vec(rowid, tenant, embedding) VALUES (?, ?, ?)",
+            (rowid, tenant, self._sqlite_vec.serialize_float32(vector)),
+        )
+        self.db.execute("COMMIT")
+
+    def prepare_hybrid(self) -> float | None:
+        return None
+
+    @staticmethod
+    def _match_expression(query: str) -> str:
+        tokens = [token for token in "".join(
+            ch.lower() if ch.isalnum() else " " for ch in query
+        ).split() if token]
+        return " OR ".join(f'"{token}"' for token in tokens)
+
+    def _lexical_rowids(self, query: str, tenant: str, limit: int) -> list[int]:
+        match = self._match_expression(query)
+        if not match:
+            return []
+        rows = self.db.execute(
+            "SELECT rowid FROM mem_fts WHERE mem_fts MATCH ? AND tenant = ? "
+            "ORDER BY bm25(mem_fts) LIMIT ?",
+            (match, tenant, limit),
+        ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def _dense_rowids(self, vector: list[float], tenant: str, limit: int) -> list[int]:
+        rows = self.db.execute(
+            "SELECT rowid FROM mem_vec WHERE tenant = ? AND embedding MATCH ? AND k = ?",
+            (tenant, self._sqlite_vec.serialize_float32(vector), limit),
+        ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def search_lexical(self, query: str, tenant: str, top_k: int) -> dict[str, Any]:
+        return {"results": self._lexical_rowids(query, tenant, top_k)}
+
+    def search_hybrid(self, query: str, tenant: str, top_k: int) -> dict[str, Any]:
+        vector = embed([query])[0]
+        depth = max(top_k, self._HYBRID_DEPTH)
+        lexical = self._lexical_rowids(query, tenant, depth)
+        dense = self._dense_rowids(vector, tenant, depth)
+        scores: dict[int, float] = {}
+        for ranked in (lexical, dense):
+            for rank, rowid in enumerate(ranked, start=1):
+                scores[rowid] = scores.get(rowid, 0.0) + 1.0 / (self._RRF_K + rank)
+        ordered = sorted(scores, key=lambda rowid: (-scores[rowid], rowid))
+        return {"results": ordered[:top_k]}
+
+    def result_count(self, response: dict[str, Any]) -> int:
+        return len(response.get("results", []))
+
+    def stats(self) -> dict[str, Any]:
+        version = self.db.execute("SELECT sqlite_version()").fetchone()[0]
+        vec_version = self.db.execute("SELECT vec_version()").fetchone()[0]
+        return {
+            "engine": "sqlite3 FTS5 + sqlite-vec vec0",
+            "engine_kind": "external library stack, not a memory product",
+            "sqlite_version": version,
+            "sqlite_vec_version": vec_version,
+            "lexical": "FTS5 bm25, unicode61 tokenizer, OR of query tokens, tenant filter",
+            "dense": f"sqlite-vec vec0 float[{DIM}] cosine, tenant as partition key",
+            "hybrid": "RRF(k=60) of FTS5 top-20 and vec0 top-20; query embedding timed",
+            "sqlite_pragmas": "journal_mode=WAL, synchronous=NORMAL, default cache_size",
+            "max_ram_mb": None,
+        }
+
+    def close(self) -> None:
+        self.db.close()
+
+
 def worker(system: str, sizes: list[int], queries: int, top_k: int, out_path: str) -> None:
     tmp = tempfile.mkdtemp(prefix=f"infinitydb-h2h-{system}-")
     db_path = os.path.join(tmp, "store.sqlite")
@@ -258,6 +381,8 @@ def worker(system: str, sizes: list[int], queries: int, top_k: int, out_path: st
             api: _LegacyAPI | _RustAPI = _LegacyAPI(db_path)
         elif system == "rust-embedded":
             api = _RustAPI(db_path=db_path)
+        elif system == "sqlite-vec":
+            api = _SqliteVecFTSAPI(db_path)
         elif system == "rust-http":
             binary = os.environ.get("INFINITYDB_ENGINE_BIN") or str(
                 ROOT / "rust" / "infinity-engine" / "target" / "release" / "infinitydb-engine"
@@ -461,12 +586,23 @@ def parent(
             "sizes": sizes,
             "semantics": (
                 "python: InfinityDB.add + recall (lexical; dense=(embed, model, 1.0) for hybrid); "
-                "rust: add_memory with vector + search (mode=lexical; hybrid text+vector)"
+                "rust: add_memory with vector + search (mode=lexical; hybrid text+vector); "
+                "sqlite-vec: two inserts per record (FTS5 + vec0); lexical is one FTS5 bm25 query; "
+                "hybrid is RRF(k=60) of FTS5 top-20 and vec0 cosine top-20"
             ),
         },
         "systems": collected,
         "limitations": [
-            "Two implementations of the same project, not a third-party product comparison.",
+            (
+                "python, rust-embedded and rust-http are three implementations of one project. "
+                "sqlite-vec is one third-party local library stack (SQLite FTS5 + sqlite-vec), "
+                "not a vendor agent-memory product."
+            ),
+            (
+                "Not measured for any system: LLM fact extraction, graph or multi-hop linking, "
+                "recall accuracy on public datasets (LoCoMo, LongMemEval, BEAM), concurrent "
+                "readers/writers, crash durability, or index build time beyond dense_index_seconds."
+            ),
             "Synthetic deterministic workload; not a representative customer trace.",
             (
                 "Legacy dense vectors are built by index_dense() and timed in dense_index_seconds; "
@@ -490,6 +626,11 @@ def parent(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--systems", default="python,rust-embedded,rust-http")
+    parser.add_argument(
+        "--include-external",
+        action="store_true",
+        help="also run the external sqlite-vec (SQLite FTS5 + vec0) baseline",
+    )
     parser.add_argument("--sizes", default="1000,10000,50000")
     parser.add_argument("--queries", type=int, default=200)
     parser.add_argument("--top-k", type=int, default=TOP_K)
@@ -505,6 +646,8 @@ def main() -> None:
         worker(args.worker, sizes, args.queries, args.top_k, args.out)
         return
     systems = [part.strip() for part in args.systems.split(",") if part.strip()]
+    if args.include_external and "sqlite-vec" not in systems:
+        systems.append("sqlite-vec")
     parent(systems, sizes, args.queries, args.top_k, args.output)
 
 

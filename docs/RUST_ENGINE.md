@@ -194,23 +194,33 @@ rows. It is an explicit command, not an automatic upgrade on open.
 
 ## Measured
 
-### Head-to-head: Python engine vs Rust engine **Measured**
+### Head-to-head: InfinityDB engines and an external SQLite FTS5 + sqlite-vec baseline **Measured**
 
 `benchmarks/rust_head_to_head.py` (results in
 [`benchmarks/rust_head_to_head_results.json`](../benchmarks/rust_head_to_head_results.json)).
-One host, 4 vCPU, Linux x86_64, Python 3.12.3, release build; 2026-12-16
-(19:47 UTC). The JSON records base commit `9b760a4` (these changes were in the
+One host, 4 vCPU, Linux x86_64, Python 3.12.3, SQLite 3.45.1, sqlite-vec
+v0.1.9, release build; 2026-12-16 (20:11 UTC). The JSON records base commit
+`b826721` (the external-baseline change to the harness was uncommitted in the
 working tree). Embedded Rust runs with `max_ram_mb=64`; the HTTP server uses
 its default 256. The synthetic embedder's token cache is bounded to 4,096
-entries in this run (4,096 entries of 32 floats is about 1 MB at most); see
-the negative result below for why.
+entries (see the negative result below).
 
 Workload: 10 tenants, deterministic dialogue-style records, 32-dimension
 hash-embedding vectors, 200 queries per search mode per checkpoint, top-5.
 `python` is `InfinityDB.add` + `recall` (legacy dense vectors built by
-`index_dense` and timed separately: 0.11 s at 1k, 1.04 s at 10k, 4.98 s at
+`index_dense` and timed separately: 0.15 s at 1k, 1.37 s at 10k, 4.42 s at
 50k); `rust-embedded` is `RustInfinityDB.add_memory` + `search` through
 `ctypes`; `rust-http` is the same client against `infinitydb-engine serve`.
+`sqlite-vec` is an external baseline, added with `--include-external`: one
+Python process and one SQLite file with an FTS5 table for lexical search
+(`unicode61` tokenizer, `bm25`, OR of the query tokens, tenant filter) and a
+`sqlite-vec` `vec0` table for dense search (`float[32]`, cosine, tenant as a
+partition key). Each record is one transaction that inserts into both tables.
+Hybrid search runs one FTS5 query and one `vec0` KNN query (top-20 each) and
+fuses them with Reciprocal Rank Fusion (k=60). It uses the same synthetic
+embedder (query embedding inside the hybrid timer) and needs
+`pip install sqlite-vec`. It is a third-party library stack, not a vendor
+agent-memory product.
 
 | System | Records | Peak RSS | Ingest | Single write p50 | Lexical p50 / p95 / p99 | Hybrid p50 / p95 / p99 | DB bytes |
 | --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
@@ -227,12 +237,25 @@ hash-embedding vectors, 200 queries per search mode per checkpoint, top-5.
 How to read it:
 
 - **Ingest** is the whole write loop including the Python-side embedder for
-  Rust and the extraction/commit of `InfinityDB.add` for Python. **Single
-  write p50** is the timed store call only (no embedding in either).
-- **Peak RSS** is `VmHWM` of the engine process. Embedded Rust runs in the
-  Python process (same memory as Python at 1k; **higher** at 50k: 81.5 MB vs
-  59.6 MB). The HTTP server process is smaller (51.2 MB at 50k) because the
-  client process (39.5 MB) holds the Python side.
+  Rust and sqlite-vec, and the extraction/commit of `InfinityDB.add` for
+  Python. **Single write p50** is the timed store call only (no embedding in
+  any system).
+- **Peak RSS** is `VmHWM` of the system's process. Embedded Rust and
+  `sqlite-vec` both run inside a Python process, so their RSS includes the
+  Python interpreter. The HTTP server process is separate from its client
+  process, whose RSS is reported in parentheses.
+- **External baseline result — Rust does not lead on p50 latency, RSS or
+  ingest at 50k.** `sqlite-vec` had the lower p50 at every size (50k: lexical
+  15.40 ms vs 17.21 ms embedded / 17.89 ms HTTP; hybrid 16.11 ms vs 35.06 ms
+  embedded / 36.20 ms HTTP), the smaller process (36.5 MB vs 81.7 MB embedded
+  / 51.4 MB HTTP server) and file (28.2 MB vs 44.5 MB), and the higher ingest
+  rate (2,615/s vs 1,286/s embedded / 880/s HTTP). Rust had the tighter tail
+  at 50k (lexical p95 26.09 ms vs 55.05 ms; hybrid p99 49.14 ms vs 71.16 ms).
+  This run did not profile why, so no cause is claimed. The comparison is
+  also not like-for-like in every detail: the fusion inputs differ (Rust
+  fuses inside `search`; the baseline uses RRF over top-20 of each list), and
+  `sqlite-vec` is a bare SQLite stack with no state/KV, expiry or audit
+  features.
 - **Negative result on `max_ram_mb`**: an earlier run of this table used
   `max_ram_mb=256` and reported embedded 145.4 MB vs Python 123.5 MB at 50k.
   Re-running with `max_ram_mb=64` and `mmap_size=0` left embedded RSS at
@@ -241,21 +264,43 @@ How to read it:
   one 32-float vector per unique token, and 50k records contain ~51k unique
   tokens (the record index), adding ~60-100 MB to every Python process
   (visible as the 103 MB HTTP client in the old run). This run bounds that
-  cache to 4,096 entries. With that fix and `max_ram_mb=64` together, Python
-  is 59.6 MB, embedded 81.5 MB and the HTTP server 51.2 MB at 50k. The two
-  changes were not isolated in separate runs. The `PRAGMA cache_size=-49152`
-  and `mmap_size=0` settings are verified by a Rust test.
+  cache to 4,096 entries. The two changes were not isolated in separate runs.
+  The `PRAGMA cache_size=-49152` and `mmap_size=0` settings are verified by a
+  Rust test.
 - **Hybrid** for Python is `recall(..., dense=(embed, model, 1.0))`; for Rust
   it is one `search(query, vector=...)` call with the same embedder.
-- **Search time grows with the tenant slice** for both (5,000 records per
-  tenant at the 50k checkpoint): Rust scans the pre-filtered rows exactly, with
-  no approximate index.
+- **Search time grows with the tenant slice** for all systems (5,000 records
+  per tenant at the 50k checkpoint). Neither Rust nor the baseline uses an
+  approximate graph index in this setup.
 - The correctness checks in the run passed: a query for a different tenant
-  returned no records, and every search returned results.
+  returned no records in every system, and every checkpoint returned 1,470
+  results over 400 searches.
 
-Limits: two implementations of one project on one synthetic workload, one
-host. It is not a comparison with another product and not the LoCoMo dataset.
-The published LoCoMo rows are unchanged.
+Limits: three implementations of one project plus one external library stack,
+one synthetic workload, one host. It is not a comparison with any vendor
+memory product and not a LoCoMo / LongMemEval / BEAM accuracy score. Not
+measured for any system: LLM fact extraction, graph or multi-hop linking,
+answer accuracy, concurrency, crash durability, recall quality.
+
+#### Earlier run (2026-12-16 19:47 UTC, commit `b826721`) **Measured**
+
+Same three InfinityDB systems, same host, before the external baseline was
+added to the harness. Re-running the unchanged systems above shifted some
+numbers modestly (for example Python ingest 612/s to 503/s, embedded lexical
+p50 17.34 ms to 17.21 ms, embedded hybrid p50 36.01 ms to 35.06 ms). Both
+sets are kept here rather than replacing one silently.
+
+| System | Records | Peak RSS | Ingest | Single write p50 | Lexical p50 / p95 / p99 | Hybrid p50 / p95 / p99 | DB bytes |
+| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| python | 1,000 | 35.2 MB | 647/s | 1.184 ms | 2.28 / 5.28 / 12.02 ms | 2.58 / 4.56 / 7.39 ms | 6,246,600 |
+| python | 10,000 | 42.7 MB | 596/s | 1.216 ms | 21.82 / 41.97 / 56.29 ms | 21.94 / 36.73 / 46.45 ms | 23,697,312 |
+| python | 50,000 | 59.6 MB | 612/s | 1.183 ms | 86.02 / 137.76 / 188.50 ms | 80.41 / 131.15 / 160.34 ms | 101,569,960 |
+| rust-embedded | 1,000 | 35.4 MB | 1734/s | 0.251 ms | 0.43 / 0.67 / 0.69 ms | 0.79 / 1.01 / 1.07 ms | 5,103,864 |
+| rust-embedded | 10,000 | 44.1 MB | 1380/s | 0.284 ms | 3.41 / 6.68 / 8.84 ms | 7.08 / 12.23 / 16.06 ms | 12,218,640 |
+| rust-embedded | 50,000 | 81.5 MB | 1305/s | 0.298 ms | 17.34 / 33.08 / 39.26 ms | 36.01 / 52.95 / 65.20 ms | 44,470,640 |
+| rust-http | 1,000 | 7.0 MB server (+35.5 MB client) | 1087/s | 0.582 ms | 0.79 / 1.78 / 3.16 ms | 1.17 / 1.99 / 4.00 ms | 5,103,864 |
+| rust-http | 10,000 | 15.1 MB server (+38.6 MB client) | 883/s | 0.647 ms | 4.05 / 6.76 / 9.79 ms | 7.68 / 12.51 / 17.31 ms | 12,218,640 |
+| rust-http | 50,000 | 51.2 MB server (+39.5 MB client) | 848/s | 0.648 ms | 17.86 / 31.02 / 38.99 ms | 36.19 / 56.06 / 64.35 ms | 44,470,640 |
 
 ### Smaller synthetic check (earlier build) **Measured**
 
@@ -290,7 +335,7 @@ terms. Superseded for larger sizes by the head-to-head table above.
 
 ```bash
 cd rust/infinity-engine
-cargo test --release          # 11 unit + 16 integration tests
+cargo test --release          # 12 unit + 16 integration tests
 cargo build --release         # target/release/{libinfinity_engine.so,infinitydb-engine}
 
 ./target/release/infinitydb-engine serve --path /tmp/mem.sqlite --port 8080
@@ -310,6 +355,10 @@ Head-to-head benchmark (from the repository root, after building the crate):
 ```bash
 python benchmarks/rust_head_to_head.py --sizes 1000,10000,50000 --queries 200 \
     --output benchmarks/rust_head_to_head_results.json
+
+# Also run the external SQLite FTS5 + sqlite-vec baseline (needs pip install sqlite-vec)
+python benchmarks/rust_head_to_head.py --include-external --sizes 1000,10000,50000 \
+    --queries 200 --output benchmarks/rust_head_to_head_results.json
 ```
 
 Python tests: `tests/test_rust_engine.py` and the Rust-only cases in
