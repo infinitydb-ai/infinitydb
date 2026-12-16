@@ -1,0 +1,26 @@
+[package]
+name = "infinity-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Unified embedded-or-networked memory engine: state, BM25 and SQ8 vectors in one SQLite WAL"
+publish = false
+
+[lib]
+name = "infinity_engine"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "infinitydb-engine"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+roaring = "0.10"
+
+[profile.release]
+opt-level = 2

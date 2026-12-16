@@ -29,3 +29,9 @@ benchmarks/*.jsonl
 
 # Rust build output for the second format reader (rebuildable)
 rust/infinitydb-read/target/
+
+# Rust build output for the unified engine (rebuildable)
+rust/infinity-engine/target/
+*.so
+*.dylib
+*.dll
