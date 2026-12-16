@@ -167,13 +167,27 @@ bundled library, an embedded add/search returned the stored record, and
 host; it was **not** built inside a manylinux container, so its glibc symbol
 baseline is not auditwheel-verified here.
 
-Not built or run here: wheels for `linux-aarch64`, `macos-arm64` and
+Not built on this host: wheels for `linux-aarch64`, `macos-arm64` and
 `windows-x86_64`, and the manylinux container build. The tag mapping and the
 `--platform-tag` / `--lib-path` path are unit-tested.
+
 `.github/workflows/release-wheels.yml` builds all four (manylinux_2_28 x86_64
 and aarch64 in the official `quay.io/pypa/manylinux_2_28_*` containers with
 `auditwheel show`, macOS arm64, Windows x86_64, each with an install smoke
-test); the workflow has not been run in CI from this environment.
+test). **Measured in CI**: run 49897552054 on 2026-12-16 (commit `8c1f9a3`,
+branch `feat/reproducible-benchmark-runner`, triggered by a temporary branch
+push rule that was removed again in `9b974ec`) passed all four jobs.
+`auditwheel show` saw glibc symbol versions up to `GLIBC_2.28` on both
+architectures (x86_64: up to 2.28; aarch64: 2.17, 2.18, 2.25, 2.28). Each
+smoke test installed the wheel in a clean venv, imported `infinitydb` from
+`site-packages`, resolved the bundled library at
+`site-packages/infinitydb/_native/<lib>`, and ran an embedded add and search.
+The four wheels were uploaded as workflow artifacts (about 1.4 MB each). The
+first push run failed and found three workflow bugs that were fixed in
+`ead72f0` and `8c1f9a3`: `auditwheel show` needs a wheel path, not a `.so`;
+`x86_64-pc-windows-msvc` was not installed by rustup on Windows; and the
+smoke script ran from the repo root, so the checkout shadowed the installed
+wheel until it was run with `python -I`.
 
 ### Legacy importer **Shipped**
 
@@ -322,10 +336,11 @@ terms. Superseded for larger sizes by the head-to-head table above.
 - **HNSW graph index.** Vector search is an exact scan over the pre-filtered
   rows, quantised to SQ8. There is no approximate graph index.
 - **Automatic on-open format upgrade.** The importer is explicit.
-- **Wheels for other platforms and PyPI upload.** The builder exists and is
-  tested on `linux_x86_64`, and the release workflow for manylinux x86_64 /
-  aarch64, macOS arm64 and Windows x86_64 is added but not yet run in CI. No
-  wheel is built inside a manylinux container here, and nothing is published.
+- **PyPI upload.** The wheel builder is tested on `linux_x86_64`, and the
+  release workflow now builds and smoke-tests manylinux_2_28 x86_64 / aarch64,
+  macOS arm64 and Windows x86_64 in CI (run 49897552054, all four jobs
+  passed). Nothing is published to PyPI yet; the workflow only uploads run
+  artifacts.
 - **Remote LangGraph store, remote `import_legacy`, remote `delete_tenant`.**
   Those are embedded-file features only.
 - **Full L0-L6 parity in `backend="rust"`.** The facade covers the flat memory
