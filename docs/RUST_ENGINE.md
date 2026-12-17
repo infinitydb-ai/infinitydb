@@ -336,11 +336,17 @@ terms. Superseded for larger sizes by the head-to-head table above.
 - **HNSW graph index.** Vector search is an exact scan over the pre-filtered
   rows, quantised to SQ8. There is no approximate graph index.
 - **Automatic on-open format upgrade.** The importer is explicit.
-- **PyPI upload.** The wheel builder is tested on `linux_x86_64`, and the
-  release workflow now builds and smoke-tests manylinux_2_28 x86_64 / aarch64,
-  macOS arm64 and Windows x86_64 in CI (run 49897552054, all four jobs
-  passed). Nothing is published to PyPI yet; the workflow only uploads run
-  artifacts.
+- **PyPI upload.** Done for 1.7.0 (2026-12-17). `publish-pypi.yml` builds and
+  smoke-tests manylinux_2_28 x86_64 / aarch64, macOS arm64 and Windows x86_64,
+  then uploads them with the sdist and pure-Python wheel through the PyPI
+  trusted publisher already registered for that workflow (dispatch run
+  49998488715 passed all five jobs; PyPI lists all six files for 1.7.0).
+  Wheel publishing uses `publish-pypi.yml`, not `release-wheels.yml`, because
+  PyPI has a trusted publisher only for the former. `release-wheels.yml` is
+  kept as a manual build-only matrix. Two bugs were fixed on the way: a
+  missing `PYPI_API_TOKEN` secret was never set (the working workflow uses
+  OIDC), and `scripts/build_wheel.py` wrote `entry_points.txt` without the
+  `[console_scripts]` header, which PyPI rejects with HTTP 400.
 - **Remote LangGraph store, remote `import_legacy`, remote `delete_tenant`.**
   Those are embedded-file features only.
 - **Full L0-L6 parity in `backend="rust"`.** The facade covers the flat memory
