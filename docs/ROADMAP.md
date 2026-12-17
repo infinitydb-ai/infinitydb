@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **1.6.0** ([PyPI](https://pypi.org/project/infinitydb-ai/) · [npm](https://www.npmjs.com/package/infinitydb)).
+Current release: **1.7.0** ([PyPI](https://pypi.org/project/infinitydb-ai/) · [npm](https://www.npmjs.com/package/infinitydb)).
 What is actually built is tracked clause by clause in
 [SPEC_CONFORMANCE.md](SPEC_CONFORMANCE.md), including the items that are not
 built. This page records intent, not delivery.

@@ -139,7 +139,7 @@ to the Python store. Embedded file mode only; there is no `url=`/remote store.
 library bundled at `infinitydb/_native/<lib>`:
 
 ```bash
-python scripts/build_wheel.py              # -> dist/infinitydb_ai-1.6.0-py3-none-linux_x86_64.whl
+python scripts/build_wheel.py              # -> dist/infinitydb_ai-1.7.0-py3-none-linux_x86_64.whl
 ```
 
 The builder uses only the standard library (`zipfile`, `tomllib`): it runs

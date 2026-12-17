@@ -3,7 +3,7 @@
   "name": "io.github.infinitydb-ai/infinitydb",
   "title": "InfinityDB",
   "description": "Auditable agent memory: per-fact provenance, verifiable export, erasure receipts.",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "websiteUrl": "https://github.com/infinitydb-ai/infinitydb",
   "repository": {
     "url": "https://github.com/infinitydb-ai/infinitydb",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "infinitydb-ai",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

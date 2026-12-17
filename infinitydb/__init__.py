@@ -6,7 +6,7 @@ from infinitydb.rust_engine import RustEngineError, RustInfinityDB
 
 # Keep in step with pyproject.toml; `infinitydb --version` and the MCP
 # handshake both report it, so a stale value is visible to a host.
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 __all__ = [
     "AgentMemory",
