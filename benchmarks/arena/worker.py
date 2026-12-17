@@ -28,7 +28,7 @@ for p in (str(ROOT), str(ARENA_DIR.parents[0])):
 
 from arena import locomo  # noqa: E402
 
-SYSTEMS = ("infinitydb", "mem0", "hybrid", "graphiti", "tencentdb")
+SYSTEMS = ("infinitydb", "mem0", "mem0_llm", "hybrid", "graphiti", "tencentdb")
 
 
 def build_system(name: str, workdir: str, conversation_id: str, options: dict):
@@ -38,6 +38,12 @@ def build_system(name: str, workdir: str, conversation_id: str, options: dict):
     if name == "mem0":
         from arena.systems.mem0_system import Mem0System
         return Mem0System(workdir, conversation_id, **options)
+    if name == "mem0_llm":
+        # The row the published tables mark "unmeasured": mem0 with its LLM
+        # write path on. The adapter's preflight refuses a key whose per-minute
+        # ceiling one add() already exceeds; see mem0_llm_system.py.
+        from arena.systems.mem0_llm_system import Mem0LLMSystem
+        return Mem0LLMSystem(workdir, conversation_id, **options)
     if name == "hybrid":
         from arena.systems.hybrid_system import HybridSystem
         return HybridSystem(workdir, conversation_id, **options)
@@ -81,7 +87,12 @@ def main() -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     qa_items = conversation.qa[: args.max_qa] if args.max_qa else conversation.qa
 
-    system = build_system(args.system, str(workdir), conversation.sample_id, {})
+    system = build_system(
+        args.system,
+        str(workdir),
+        conversation.sample_id,
+        {"turns": conversation.turn_count},
+    )
     system.reset()
     with out.open("w", encoding="utf-8") as fh:
         def emit(row: dict) -> None:
@@ -114,6 +125,8 @@ def main() -> None:
             "type": "ingest_done",
             "seconds": round(time.perf_counter() - ingest_started, 3),
         })
+        if hasattr(system, "cost"):
+            emit({"type": "llm_cost", **system.cost()})
         print(f"[{args.system}/{args.conv}] ingest {time.perf_counter() - ingest_started:.1f}s", flush=True)
 
         for n, qa in enumerate(qa_items, 1):

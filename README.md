@@ -1,196 +1,114 @@
 <p align="center">
-  <img src="assets/logo.svg" width="480" alt="InfinityDB Logo"/>
+  <img src="assets/logo.svg" width="420" alt="InfinityDB"/>
 </p>
 
-<h3 align="center">Remember Everything. Forget Nothing That Matters.</h3>
+<h1 align="center">InfinityDB</h1>
+
+<!-- mcp-name: io.github.infinitydb-ai/infinitydb -->
+
+<p align="center"><b>Agent memory you can prove: what it stored, which source sentence it came from, and that a deletion actually happened — one SQLite file, zero runtime dependencies, no model call on the write or read path.</b></p>
 
 <p align="center">
-  InfinityDB is a high-performance, open-source agent memory engine.<br/>
-  Symbolic short-term memory + layered long-term memory. No API key and no network call at write or read time; the default path installs no runtime dependencies. Runs locally on SQLite or Postgres.
-</p>
-
-<p align="center">
+  <a href="https://github.com/infinitydb-ai/infinitydb/actions/workflows/tests.yml"><img src="https://github.com/infinitydb-ai/infinitydb/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
   <a href="https://github.com/infinitydb-ai/infinitydb"><img src="https://img.shields.io/github/stars/infinitydb-ai/infinitydb?style=social" alt="GitHub Stars"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"/></a>
   <a href="https://pypi.org/project/infinitydb-ai/"><img src="https://img.shields.io/pypi/v/infinitydb-ai" alt="PyPI"/></a>
   <a href="https://www.npmjs.com/package/infinitydb"><img src="https://img.shields.io/npm/v/infinitydb" alt="NPM"/></a>
-  <a href="https://smithery.ai/skills/diwakarsrd28/infinitydb"><img src="https://img.shields.io/badge/Smithery-Skill-orange" alt="Smithery Skill"/></a>
-  <a href="https://huggingface.co/spaces/Diwakarsrd/infinitydb"><img src="https://img.shields.io/badge/HuggingFace-Live_Demo-yellow" alt="Hugging Face Demo"/></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python"/>
   <img src="https://img.shields.io/badge/node-%3E%3D20.0-green" alt="Node"/>
 </p>
 
 <p align="center">
-  <b>Agents remember. Humans innovate.</b><br/>
-  MCP server included · LangChain, CrewAI and LlamaIndex adapters in <code>examples/</code><br/>
-  <a href="https://github.com/infinitydb-ai/infinitydb">github.com/infinitydb-ai/infinitydb</a>
+  MCP server (18 tools) · LangGraph store · SQLite or PostgreSQL + pgvector · per-fact SHA-256 provenance · offline erasure receipts
 </p>
 
 ---
 
-## Give your agent memory in one command
+## The problem
 
-InfinityDB is an MCP server first: Claude Code, Cursor, Windsurf and any MCP host
-get local long-term memory with no clone, no API key and no service to run.
+Most memory layers call a model to decide what to remember, embed everything into an opaque vector pile, and send your transcripts to a vendor. That means a per-write bill, a network dependency, latency you cannot control, and no way to prove what was stored or deleted.
+
+InfinityDB takes the other path. Facts are extracted by local rules, ranked by a lexical index with importance and time decay, and every fact carries a hash chain back to the exact source text. Nothing leaves the machine, and the default install has no third-party dependencies at all.
+
+That same chain is what makes the store answerable to someone who does not trust you: an export that a third party can verify offline, and a deletion receipt that proves an erasure survives a backup restore. Both are checked with no key, no database and no access to your machine — [docs/AUDIT.md](docs/AUDIT.md), format in [docs/RECEIPT-SPEC.md](docs/RECEIPT-SPEC.md).
+
+## Install
 
 ```bash
-pip install infinitydb-ai          # zero runtime dependencies
-infinitydb doctor                  # 5/5 end-to-end checks, exit 0 only if clean
-infinitydb install --target all    # Cursor, Claude Code and Claude Desktop
+pip install infinitydb-ai
+infinitydb doctor
 ```
 
-`install` writes the absolute path of the interpreter that ran it, so the host
-starts the same virtualenv the package is installed in, and it copies every
-config it touches to a timestamped `.bak` first — unrelated keys are preserved.
-Then restart the host: it exposes 18 tools, including `recall_memory` (scoped by
-session, entity, dual-clock point-in-time and token budget), `entity_graph`,
-`contradictions`, `verify_proof`, and the Sprint 3 set (`infinitydb_add_procedure`,
-`infinitydb_reinforce`, `infinitydb_link_atoms`, `infinitydb_as_of`,
-`infinitydb_consolidate`).
+> **The PyPI name is `infinitydb-ai`.** `pip install infinitydb` installs an unrelated project by a different author. The npm package is `infinitydb`.
 
-`infinitydb status --db ~/.infinitydb/memory.db` prints active/superseded/archived
-atoms, typed edge counts, procedure count and whether every L6 proof verifies.
-For a remote or shared server, `infinitydb serve --transport sse --port 8765`
-serves the same tools over HTTP+SSE; install the client side with
-`infinitydb install --target cursor --transport sse`.
+## Prove the deletion story in one command
 
-No virtualenv to keep in sync? `uvx` works too:
+The claim that matters here is checkable, so check it before reading anything else:
+
+```bash
+pip install "infinitydb-ai[crypto]"
+infinitydb-erase-demo
+```
+
+It stores facts for two people, backs the store up, erases one of them, restores
+the backup over the live files, and shows the erased person is still gone — then
+verifies the receipt in a subprocess where `cryptography` cannot be imported. Six
+steps, no network, no key of yours. Exit code 0 means all six held.
+
+## Give an agent memory in one command
+
+InfinityDB is an MCP server first. Claude Code, Cursor, Windsurf and any MCP host get local long-term memory with no clone, no API key and no service to run.
+
+```bash
+infinitydb install --target all   # Cursor, Claude Code, Claude Desktop
+```
+
+`install` writes the absolute path of the interpreter that ran it, and backs up every config it touches. The host then exposes 18 tools, including `recall_memory` (scoped by session, entity, dual-clock point-in-time and token budget), `entity_graph`, `contradictions`, `verify_proof`, `audit_export`, `erase_with_receipt` and the consolidation set.
+
+Or with `uvx`, no virtualenv to keep in sync:
 
 ```bash
 claude mcp add infinitydb -- uvx --from infinitydb-ai infinitydb-mcp
 ```
 
-Any other host needs one `mcpServers` entry: [docs/MCP_SERVER.md](docs/MCP_SERVER.md)
-has the copy-paste JSON for Claude Desktop and Cursor, plus the `Stop`-hook that
-captures a transcript incrementally.
+Any other host needs one `mcpServers` entry: [docs/MCP_SERVER.md](docs/MCP_SERVER.md) has the copy-paste JSON and a `Stop`-hook that captures a transcript incrementally.
 
-Measured cost of adoption (same page): 0 third-party packages, ~2 ms p50 per
-recall through the transport, 19.8 MB peak RSS.
-
----
-
-## Try it in one command
-
-```bash
-pip install infinitydb-ai && python -m infinitydb.demo
-```
-
-That writes three turns, extracts facts, and answers three questions — in memory, with no
-model call and no network.
-
-<p align="center">
-  <img src="assets/demo.svg" alt="Terminal session: python -m infinitydb.demo prints ingest timings, then answers 'where does the user live', 'what do they do for work' and 'what is the budget' with the extracted facts, then shows stored facts, proofs, backend and total recall time." width="820"/>
-</p>
-
-<p align="center"><sub>Animated SVG, generated from an actual run by <code>scripts/make_demo_svg.py</code> — no GIF host, no screenshot drift. A test fails if it stops matching the demo.</sub></p>
-
-**Coming from mem0 or another memory layer?** Their export imports directly — no SDK,
-no emulation, no network:
-
-```bash
-infinitydb-migrate mem0-export.json --db memory.db --user alice --dry-run   # report only
-infinitydb-migrate mem0-export.json --db memory.db --user alice             # import
-```
-
-Handles mem0's `get_all()` JSON, generic JSON, JSONL chat logs and plain text; keeps
-`created_at` as event time, so temporal recall survives the move. Re-runs are idempotent.
-Formats, field mapping and what deliberately does *not* come across:
-[docs/MIGRATE.md](docs/MIGRATE.md).
-
-**Give the same memory to an agent over MCP** (Claude Code, Cursor, Windsurf), no clone needed:
-
-```bash
-claude mcp add infinitydb -- uvx --from infinitydb-ai infinitydb-mcp
-```
-
-Or copy [`.mcp.json`](.mcp.json) into a project and open it. 13 tools, 7 lines of config,
-zero dependencies. See [docs/MCP_SERVER.md](docs/MCP_SERVER.md) for scopes and hosts.
-
-The benchmark table further down is checked by `./scripts/verify.sh`; `python
-benchmarks/arena/arena.py verify` re-derives the arena metrics from the committed
-per-question rows and fails if any of them disagree.
-
----
-
-## What no other memory layer gives you
-
-A **portable, tamper-evident audit bundle**: every fact your agent remembered, with
-a proof hash, the digest of the passage it came from, and a hash chain over the
-whole record — exportable as JSON, verifiable offline by someone who does not trust
-you, on their machine, with no access to your database.
+## Use it from Python
 
 ```python
-from infinitydb import InfinityDB, audit
+from infinitydb import AgentMemory
 
-db = InfinityDB("memory.db")
-bundle = audit.export_bundle(db, user_id="alice")   # self-contained JSON
-audit.verify_bundle(bundle)                          # -> {"ok": True, "checked": 42}
-audit.verify_bundle(bundle, anchor=recorded_digest)  # proves it hasn't changed since
+mem = AgentMemory("agent_memory.db")
+mem.add("User hates long answers and loves python. Project code is ABC123", user_id="sarah_c")
+print(mem.search("project code?", user_id="sarah_c", limit=3))
+# ['Project code is ABC123', 'User prefers concise answers', 'User loves python']
 ```
 
-Anchor the `digest` somewhere the operator cannot rewrite — a git commit, an
-append-only log, an email to the client — and a later bundle that no longer matches
-proves the record was edited or deleted. `erase_with_receipt()` does the same for
-deletion requests: it erases a tenant and returns a receipt naming the pre-erasure
-digest and per-layer counts.
+No key, no network, `dependencies = []`. The full L0–L6 engine is `InfinityDB("agent_memory.db")`; see [docs/API.md](docs/API.md).
 
-From the shell, with no Python: `infinitydb-audit export --db memory.db --user
-alice --out audit.json`, then `infinitydb-audit verify audit.json [--anchor DIGEST]`.
+An optional Rust unified engine (BM25 + SQ8 vectors + key-value state in one SQLite file) sits behind the same class: `InfinityDB("agent_memory.db", backend="rust")`, or `InfinityDBStore(db_path=..., backend="rust")` for LangGraph, or `INFINITYDB_BACKEND=rust infinitydb-mcp`. It covers the flat memory calls and refuses the graph features with a clear error; the Python engine stays the default and the fallback. Build with `cargo build --release` in `rust/infinity-engine`, or run `infinitydb-engine serve` for HTTP + MCP; see [docs/RUST_ENGINE.md](docs/RUST_ENGINE.md).
 
-The guarantee is stated precisely, including its limit: an *anchored* bundle is
-edit- and deletion-evident; an unanchored one is self-consistent, and history
-rewritten before the first export is undetectable. Details, threat model and
-measured cost: [docs/AUDIT.md](docs/AUDIT.md).
+<p align="center">
+  <img src="assets/demo.svg" alt="Terminal session: python -m infinitydb.demo prints ingest timings, answers three questions from extracted facts, then shows stored facts, proofs, backend and total recall time." width="820"/>
+</p>
 
----
+<p align="center"><sub>Generated from an actual run by <code>scripts/make_demo_svg.py</code> — no screenshot drift, and a test fails if it stops matching the demo.</sub></p>
 
-## Why InfinityDB
+**Coming from mem0?** Their export imports directly — no SDK, no emulation, no network:
 
-Most memory systems compress history into an opaque vector pile. When recall fails, you are left guessing. InfinityDB builds a structured, verifiable semantic pyramid.
+```bash
+infinitydb-migrate mem0-export.json --db memory.db --user alice --dry-run
+```
 
-*   **Token-Aware Memory:** Stores raw multi-turn conversations and tool transcripts outside the model context. Actual token savings depend on the caller tokenizer and prompt construction.
-*   **Deterministic Fact Extraction:** L1 Atomic Facts are extracted with local rules and no LLM call. Extraction quality is limited to the implemented patterns; latency depends on workload and hardware.
-*   **Temporal Fact History:** `add(..., ts=)` records when something happened. A newer single-valued fact (location, role, employer, identity, budget) automatically supersedes the older one, and `recall(..., as_of=ts)` returns what was current at that time. Multi-valued facts (preferences, relations) are never superseded automatically, and the engine does not infer contradictions between free-text facts; use `supersede_fact()` for those.
-*   **Cryptographic Proof Chain:** Every fact contains an immutable SHA-256 hash linking to its exact source slice in the raw log.
-*   **Tenant-Scoped Guardrails (L4 Policies):** Combines global baseline policies with tenant-specific SOPs; a tenant's private policies are excluded from other tenants' recall.
-*   **Indexed Hybrid Retrieval:** SQLite FTS5 (porter-stemmed) narrows keyword candidates; strong terms from the best few hits are fed back into the query (light pseudo-relevance feedback), which recovers paraphrases such as "job" for "work"; importance weighting and Ebbinghaus time-decay rank the retrieved facts. A local cross-encoder can be plugged in through `recall(..., rerank=fn)` (`infinitydb-ai[onnx]`): measured at a matched token budget it beats Mem0's zero-LLM recall (75.60% at 412 tokens vs 74.40% at 419, or 76.80% at 406 for the uncapped pass) for 135–616 ms of extra search latency. Latency depends on dataset, hardware, and workload.
+## Measured, not asserted
 
----
-
-## Regression checks (harness output, not a leaderboard)
-
-Run offline with `python benchmarks/update_tracking.py` and `python benchmarks/reproducible.py`. Synthetic, single machine, no external system involved: these two scripts exist to catch regressions in update tracking and retrieval latency. They are **not** cross-system comparisons. Head-to-head results against other memory engines are the LoCoMo table in the next section.
-
-The columns below are the harness baseline recorded at v1.1.0; current output is checked by `./scripts/verify.sh`.
-
-| Check | v1.0.0 | v1.1.0 |
-|---|---|---|
-| Update tracking: current answer ranked first (300 users, 1-4 moves each, 3,000 distractor facts) | 27% | 100% |
-| Update tracking: outdated fact in top 3 | 75% | 0% |
-| `benchmarks/reproducible.py` recall p50 / p95 | 9.1 / 12.4 ms | 1.2 / 1.9 ms |
-| Recall p50, 30,000 facts, query with a rare term | 1,667 ms | 0.4 ms |
-
-Limits: the update-tracking test only uses facts the built-in rules can parse ("I live in X", "I moved to X"); free-text facts outside those patterns are stored but not auto-superseded. Queries made only of very common words still scan many rows (25 ms at 30,000 facts).
-
-## Benchmark status
-
-Every number below has a script behind it. Every clause of the project brief — including the ones that are **not** built yet, such as the Rust core, the ONNX models and the background consolidation workers — is tracked in [docs/SPEC_CONFORMANCE.md](docs/SPEC_CONFORMANCE.md), which is the page to read before believing any performance sentence on this one.
-
-A reproducible head-to-head harness now runs **actual memory systems** on the public LoCoMo dataset, with pinned versions and per-question raw outputs: see [benchmarks/arena](benchmarks/arena/README.md). It replaces the earlier architecture emulators, which must not be read as product comparisons.
+Reproducible head-to-head harness, actual memory systems, public LoCoMo dataset, pinned versions, per-question raw output committed: [benchmarks/arena](benchmarks/arena/README.md).
 
 Measured 2026-11-10 on one 8-vCPU CPU-only host, all 10 conversations, 1,986 questions, top-10 retrieval, no LLM at write or read time:
 
 | System | evidence recall@10 | answer in context | context tokens | ingest | search p50 |
 | --- | --- | --- | --- | --- | --- |
 | **InfinityDB** | **0.8480** | **0.5935** | 1426 | **7.5 s** | **13.1 ms** |
-
-Read the token column with the recall column. Per returned memory the engine packs
-more usable turns than before, so quality that used to need 20 memories now fits in
-12: 0.8841 at 1,659 tokens against 0.8795 at 1,852 for the previous chunking. At a
-fixed ten slots this row is the comparable number, and the full frontier — including
-where the gain is context rather than retrieval — is in
-[Phase 2k-2l](docs/SELF_IMPROVEMENT.md).
-
 | **InfinityDB**, `dense=` (local MiniLM fusion) | 0.787 | 0.549 | **652** | 8.0 s | 29.0 ms |
 | **InfinityDB**, `budget_tokens=320` | 0.696 | 0.479 | 325 | 8.4 s | 10.8 ms |
 | mem0 2.2.1 OSS (`infer=False`) | 0.678 | 0.386 | **321** | 544.3 s | 152.1 ms |
@@ -198,503 +116,106 @@ where the gain is context rather than retrieval — is in
 | Free BM25 + dense hybrid, RRF-fused | 0.676 | 0.389 | **314** | 582.2 s | 151.9 ms |
 | InfinityDB, atom-only ablation | 0.498 | 0.355 | 329 | 7.9 s | 5.1 ms |
 
-The TencentDB Agent Memory row is retrieval-only on purpose. Their L1 extraction
-and their embedding branch both need a model key, so only their documented
-`recall.strategy=keyword` (FTS5/BM25) path could run; it was driven through their
-own `executeMemorySearch` over the same verbatim turns, and no reader was used,
-so answer-in-context, tokens and latency are left blank rather than estimated.
-Reproduce it with `benchmarks/arena/systems/tencentdb_keyword/`.
+- Retrieves **+15.0% relative** more evidence and puts the gold answer in context **+41% relative** more often than mem0's no-LLM mode, at **~72× faster ingestion** and **~12× lower search latency** — with ~2.2× more context by default.
+- The context gap is closable: `recall(..., budget_tokens=N)` packs into a word budget. At mem0's ~320-word context, InfinityDB still leads on evidence recall (0.696 vs 0.678) and finds the gold answer 24% more often.
+- Scoped recall holds in a crowded store: pooling all ten conversations drops recall from 0.8480 to 0.733, and `session_id=` restores **0.8480** — identical to ten separate databases, at 40 ms p50 across a 10× larger corpus.
 
-The hybrid row is a deliberately strong "free stack" baseline: porter-stemmed BM25
-over the same turns plus `thenlper/gte-large` embeddings, fused with reciprocal
-rank fusion (k=60), all local. It does not beat mem0 here — fusing the two
-signals does not fix what a bag-of-words index and one embedding lose — and it
-costs mem0-class ingest time.
+**Rust unified engine, head-to-head with the Python engine and a SQLite FTS5 + sqlite-vec baseline (synthetic, not LoCoMo).** Measured 2026-12-16 on one 4-vCPU Linux x86_64 host, 10 tenants, 32-dim hash vectors, 200 queries per mode per size, top-5; full table, earlier run, a negative result on the memory budget, and limits in [docs/RUST_ENGINE.md](docs/RUST_ENGINE.md#measured), raw JSON in `benchmarks/rust_head_to_head_results.json`. At 50,000 records, `RustInfinityDB` (embedded, `max_ram_mb=64`) ran lexical search at 17.2 ms p50 and hybrid search at 35.1 ms p50, with 81.7 MB embedded peak RSS; the HTTP server process peaked at 51.4 MB and served hybrid search at 36.2 ms p50. The Python engine ran lexical search at 81.2 ms p50 and hybrid at 79.1 ms p50 in 59.5 MB RSS. An external baseline (one SQLite file, FTS5 + `sqlite-vec` 0.1.9, `--include-external`) beat all InfinityDB systems at 50k p50 and footprint: lexical 15.4 ms, hybrid 16.1 ms, 36.5 MB RSS, 28.2 MB file, 2,615 writes/s; Rust kept the tighter p95/p99 tail (lexical p95 26.1 ms vs 55.1 ms, hybrid p99 49.1 ms vs 71.2 ms). The Python, embedded and HTTP rows are three implementations of this project; none of this is a vendor-memory-product or LoCoMo/LongMemEval accuracy claim.
 
-**At Mem0's token budget, the opt-in local reranker is ahead.** `pip install "infinitydb-ai[onnx]"` builds a CPU cross-encoder (no key, ~80 MB) for `recall(..., rerank=fn)`. On the 584-question local harness at `budget_tokens=420`: **76.80% evidence recall@10 at 406.0 tokens against Mem0 `infer=False`'s 74.40% at 418.7 tokens** (2.40 points ahead on 3% fewer tokens), paired per question at 81 fixed vs 36 broken, p = 3.9e-5. The same call without the model scores 69.07%. It costs **616 ms p50 search** (30 ms lexical) and leaves ingest untouched at 30 ms.
+**Recall & Quality — LongMemEval-S, all 500 questions, `k=10`, retrieval only.** Measured with `benchmarks/longmemeval_bench.py` on `longmemeval_s_cleaned.json` (sha256 `d6f21ea9…`), `budget_tokens=600`, no reader model and no judge; hits resolve through `l0_logs` provenance, not string matching. Full table, per-ability breakdown and the negative knowledge-update ordering result in [benchmarks/README.md](benchmarks/README.md#longmemeval), raw JSON in `benchmarks/longmemeval-s-results.json` and `benchmarks/longmemeval-s-lexical.json`. A separate `arena/longmemeval_probe.py` run (180 of 500 questions, `k=5`) reported session-level recall@5 **0.9333**, median context 534 words, median latency 15.16 ms.
 
-**The affordable version of that win:** `recall(rerank_top_k=8)` with `local_reranker(quantize=True)` cross-encodes eight candidates in INT8 instead of thirty in fp32, and returns **75.60% at 411.8 tokens for 135.5 ms p50 search** — 1.20 points ahead of Mem0 on 2% fewer tokens, 4.5× cheaper than the full pass and statistically indistinguishable from it (10 questions fixed vs 17 broken on the same 584, p = 0.25). Dense fusion adds almost nothing on top of either (77.15%) and is documented as not worth it. Details, the token curve, the negative results and both latency rows: [benchmarks/README.md](benchmarks/README.md).
+| LongMemEval-S configuration | session-any@10 | session-all@10 | turn-any@10 | turn-all@10 | MRR | tokens/q | search p50 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| default lexical | 91.91% | 70.85% | 48.30% | 18.72% | 0.8789 | 563.5 | 13.3 ms |
+| `rerank_top_k=8`, INT8 MiniLM | **95.74%** | **73.62%** | **51.91%** | **20.43%** | **0.9424** | 562.2 | 182.0 ms |
 
-The `dense=` row is not the default configuration: it needs an embedding model you supply yourself. The arena used `fastembed` with `sentence-transformers/all-MiniLM-L6-v2` — one ~90 MB download, no API key. The engine bundles no model and declares no runtime dependencies, so enabling it means installing an embedder yourself (`pip install fastembed`), running `db.index_dense(embedder, "minilm")`, then calling `recall(..., dense=(embedder, "minilm", 1.0))`.
+The reranker buys 3.83 points of session-any recall for 13.7× the search latency and no measurable token cost. Honest limit: on the 71 knowledge-update questions, the newest valid fact outranks the superseded one only 46.5% lexically and 59.7% with the reranker.
 
-What these numbers do and do not say:
+**What these numbers do not say:** one dataset, one host, no held-out split, no independent reproduction. Zep/Graphiti and Letta were not run (graph database plus credentials this environment does not have). TencentDB appears only in its documented keyword mode. `qa_f1` is 0 in every committed run because no reader model was available, so no answer-accuracy claim is made. Read [docs/POSITIONING.md](docs/POSITIONING.md) before quoting any number here.
 
-- InfinityDB retrieves more annotated evidence (+15.0% relative) and puts the gold answer in context considerably more often (+41% relative) than mem0's no-LLM mode, at ~72× faster ingestion and ~14× faster search — but with ~2.2× more context by default.
-- Prompt cost can be held constant: `recall(..., budget_tokens=N)` packs the best memories into a word budget. At mem0's ~320-word context, InfinityDB still leads on evidence recall (0.696 vs 0.678) and puts the gold answer in context 24% more often; it reaches mem0's answer-in-context rate at ~200 words.
-- These are retrieval proxies scored without a reader model, on one dataset, on one machine, with heuristics tuned on that same dataset. They are not a general leaderboard.
-- **Zep/Graphiti** was not run at all: it requires a graph database and model credentials this environment does not have, and three local attempts failed in ways documented in `benchmarks/arena/README.md`. **TencentDB** appears only in its documented keyword/FTS mode (row above); their LLM extraction and embedding paths need a model key and were not run. No comparison against either system's full pipeline is claimed.
-- No independent third party has reproduced these results.
+## How it is structured
 
-Two further measurements, same host, same scoring code:
-
-- **Scoped recall under contamination.** Every row above gives each conversation
-  its own database, which is not how an agent runs. Pooling all ten conversations
-  into one store with unscoped recall drops evidence recall@10 from 0.8480 to
-  **0.733**; the same store recalled with `session_id=<conversation>` returns
-  **0.8480** — identical to ten separate databases, at 40 ms p50 across a 10×
-  larger corpus. Scoping computes corpus statistics inside the scope; without
-  that, it recovers only 68% of the loss.
-- **LongMemEval (`longmemeval_s`), the dataset MemPalace publishes against.**
-  Session-level **R@5 = 0.933** over a stratified 180-question sample
-  (30 per question type, answer hit if any returned memory comes from an
-  annotated answer session, ~54 sessions / ~550 turns per question, no reader
-  LLM). MemPalace reports 96.6% R@5 for the full 500; this is a 180-question
-  subsample, so treat it as close, not as a win. The weak type is
-  `single-session-preference` (0.667): preference questions want the L3 profile,
-  which recall does not yet merge in.
-
-The repository's own reproducible harness remains the regression tool for latency and correctness. See [the benchmark integrity audit](docs/BENCHMARK_INTEGRITY_AUDIT.md) and [benchmark reproduction notes](benchmarks/README.md).
-
-How the other memory engines are built — mem0, Graphiti (Zep), Letta, Memobase, Cognee — is documented from their shipped source in [the competitive teardown](docs/COMPETITIVE_TEARDOWN.md), together with what we adopted from them and the changes that were measured and rejected.
-
-## Architecture: The L0-L6 Memory Pyramid
-
-Instead of an opaque vector pile, InfinityDB constructs a neurosymbolic hierarchy:
+Seven layers, all inspectable, no opaque vector pile:
 
 ```
-L0 RAW LOGS       -> Verbatim conversation & tool logs stored on disk/SQLite (offloaded from context)
-L1 ATOM FACTS     -> Extracted atomic facts with SQLite FTS5 keyword index
-L2 EPISODE GRAPH  -> Causal & temporal relationships ("X happened because Y") with Mermaid export
-L3 PERSONA DNA    -> Dynamic user identity profile with automated conflict resolution
-L4 POLICY ENGINE  -> Enterprise compliance rules, security policies, and tool SOPs
-L5 FORGETTING     -> Ebbinghaus forgetting curve decay with reinforcement
-L6 PROOF CHAIN    -> Cryptographic SHA-256 provenance linking every atom back to exact L0 raw text
+L0  raw logs        verbatim turns, offloaded from context
+L1  atom facts      deterministic extraction + SQLite FTS5 index
+L2  episode graph   causal and temporal edges, Mermaid export
+L3  persona         identity profile with conflict resolution
+L4  policies        tenant-scoped rules surfaced to the agent
+L5  forgetting      Ebbinghaus decay with reinforcement
+L6  proof chain     SHA-256 from every fact back to its source text
 ```
 
-The stored raw logs and extracted records are inspectable; extraction is rule-based and does not guarantee lossless semantic coverage.
+Extraction is rule-based and does not claim lossless semantic coverage. The
+layers, and where each one is weak, are described in [docs/README.md](docs/README.md#the-l0l6-memory-pyramid).
 
----
+## What no other memory layer gives you
+
+A **portable, tamper-evident audit bundle**: every fact your agent remembered, with a proof hash, the digest of the passage it came from, and a hash chain over the whole record — exportable as JSON and verifiable offline by someone who does not trust you, on their machine, with no access to your database.
+
+```python
+from infinitydb import InfinityDB, audit
+
+db = InfinityDB("memory.db")
+bundle = audit.export_bundle(db, user_id="alice")
+audit.verify_bundle(bundle, anchor=recorded_digest)   # proves it hasn't changed since
+```
+
+Anchor the digest somewhere the operator cannot rewrite — a git commit, an append-only log, an email to the client — and a later bundle that no longer matches proves the record was edited or deleted. `erase_with_receipt()` does the same for deletion requests: it erases a tenant and returns a receipt naming the pre-erasure digest and per-layer counts.
+
+The guarantee is stated precisely, including its limit: an *anchored* bundle is edit- and deletion-evident; an unanchored one is self-consistent, and history rewritten before the first export is undetectable. Threat model and measured cost: [docs/AUDIT.md](docs/AUDIT.md).
+
+## Built for production
+
+| Surface | What ships |
+|---|---|
+| **Storage** | Dependency-free SQLite default; PostgreSQL 14+ with pgvector, tenant-scoped schemas, forced Row-Level Security. Measured parity: 87.97% SQLite vs 88.14% PostgreSQL recall. [docs/STORAGE.md](docs/STORAGE.md) |
+| **Durability** | WAL journaling with `synchronous=FULL` on file-backed databases. [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| **Tenancy** | Per-tenant files or schema-per-tenant; recall never crosses a scope. |
+| **Sovereignty** | Optional `[crypto]` extra: AES-256-GCM per entity, crypto-shredding that survives a backup restore, Ed25519 write provenance, role ACLs. |
+| **Migration** | mem0 exports, generic JSON, JSONL chat logs and plain text import with event times preserved and idempotent re-runs. [docs/MIGRATE.md](docs/MIGRATE.md) |
+| **Format** | Versioned, verifiable on-disk format with read-without-Python tooling. [docs/FORMAT.md](docs/FORMAT.md) |
+| **Interfaces** | 18-tool MCP server, LangGraph `BaseStore`, Python and TypeScript SDKs, REST server. [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) |
 
 ## Verify it yourself
 
-Every number in this README is reproducible offline, with no API key:
+Every number on this page is reproducible offline, with no API key:
 
 ```bash
-./scripts/verify.sh
+./scripts/verify.sh                  # tests, engine smoke, LoCoMo baseline, competitor readiness
+infinitydb-evidence                  # PASS/FAIL on your machine, plus the project's known limits
+infinitydb-evidence --with-arena     # recompute the benchmark table too
 ```
 
-That runs the test suite, an engine smoke test, the published LoCoMo baseline, and
-the competitor readiness check. The full claim inventory — what is measured, what
-is not, and the known gaps ranked — is in [docs/DILIGENCE.md](docs/DILIGENCE.md).
-
-If you would rather audit an install than a source tree:
-
-```bash
-infinitydb-evidence              # demo, latency, audit, migration, MCP — PASS/FAIL on your machine
-infinitydb-evidence --with-arena  # recompute the benchmark table too
-```
-
-It exits non-zero when a check fails, and prints the project's known limits after the
-results — including the multi-hop result where plain retrieval beat our own mechanism.
-The objections worth raising, and which of them we cannot answer, are in
-[docs/OBJECTIONS.md](docs/OBJECTIONS.md).
-
-## Installation
-
-### Python
-```bash
-pip install infinitydb-ai
-python -m infinitydb.demo    # writes 3 turns, answers 3 questions, exits
-```
-
-Local development:
-```bash
-git clone https://github.com/infinitydb-ai/infinitydb.git
-cd infinitydb
-pip install -e ".[dev]"
-```
-
-### Node.js / TypeScript
-```bash
-npm install infinitydb
-```
-
----
-
-## Quick Start
-
-### Python (Drop-in Agent Memory)
-```python
-from infinitydb import AgentMemory
-
-mem = AgentMemory("agent_memory.db")
-
-# Store conversation: auto-extracts atomic facts with zero LLM API cost ($0)
-mem.add("User hates long answers and loves python. Project code is ABC123", user_id="sarah_c")
-
-# Recall latency depends on workload and hardware
-facts = mem.search("project code?", user_id="sarah_c", limit=3)
-print(facts)
-# -> ["Project code is ABC123", "User prefers concise answers", "User loves python"]
-```
-
-### Python (Full L0-L6 Engine)
-```python
-from infinitydb import InfinityDB
-
-db = InfinityDB("agent_memory.db")
-
-# 1. Ingest conversation (builds L0-L6 automatically)
-log_id = db.add(
-    "I am Sarah Connor. I work as an Infrastructure Lead. "
-    "I prefer Rust because it provides zero-cost memory safety. "
-    "My budget is $40k.",
-    user_id="sarah_c"
-)
-
-# 2. Indexed keyword retrieval with importance and time-decay scoring
-context = db.recall("what language does Sarah prefer?", user_id="sarah_c")
-print("Latency:", context["latency_ms"], "ms")
-print("Top Fact:", context["results"][0]["fact"])
-print("Causal Link:", context["causal_graph"])
-
-# 3. Temporal facts: preserve history and explicitly supersede
-old_fact = context["results"][0]["id"]
-new_log = db.add("I switched to Go for high-concurrency microservices.", user_id="sarah_c")
-new_fact = db.conn.execute(
-    "SELECT id FROM l1_atoms WHERE source_id = ?", (new_log,)
-).fetchone()["id"]
-db.supersede_fact(old_fact, new_fact, user_id="sarah_c")
-# Current recall returns the new fact; as_of=<unix timestamp> can inspect history.
-
-# 4. L6 Cryptographic Proof Verification
-atom_id = context["results"][0]["id"]
-proof = db.get_proof(atom_id)
-print("Proof Hash:", proof["hash"])
-print("Raw Snippet:", proof["raw_snippet"])
-
-# 5. Enterprise Policies (L4)
-db.add_policy("Do not expose internal VPC credentials in agent responses", domain="security", priority=2.0)
-
-# 6. GDPR Compliance
-db.delete_user("sarah_c")
-```
-
-### Node.js / TypeScript
-```javascript
-const { InfinityDB } = require("infinitydb");
-
-const db = new InfinityDB();
-
-db.add(
-  "I am Alex. I work as a Cloud Architect in London. I prefer PostgreSQL because of reliability.",
-  "user_alex"
-);
-
-const result = db.recall("what database does Alex use?", { userId: "user_alex" });
-console.log(`Recall latency: ${result.latencyMs}ms`);
-console.log("Results:", result.results);
-
-const proof = db.getProof(result.results[0].id);
-console.log("Verified provenance:", proof.verified, proof.hash);
-```
-
----
-
-## Interactive Local Dashboard
-
-```bash
-python dashboard/server.py
-```
-Open `http://localhost:8080` to inspect:
-* Real-time query tester with latency readout
-* L0 Raw Logs viewer
-* L1 Atomic Facts table
-* L2 Causal Graph visualizer (Mermaid-compatible)
-* L3 Dynamic Persona inspector
-* L4 Enterprise Policies SOP manager
-* L6 Cryptographic Proof Chain audit tool
-
----
-
-## SQLite durability
-
-For file-backed databases, both SDKs use WAL journaling with
-`synchronous=FULL`. In WAL mode, SQLite synchronizes the write-ahead log at commit,
-providing stronger commit durability at a potential write-throughput cost. Actual
-durability still depends on the filesystem, storage device, operating system, and their
-honoring of synchronization requests. In-memory databases do not configure file-backed
-WAL settings.
-
----
-
-## Storage backends (SQLite · PostgreSQL + pgvector)
-
-The default install is SQLite and stays dependency-free. Deployments that need a
-shared database can use the same storage contract on PostgreSQL 14+ with the
-`vector` extension:
-
-```bash
-pip install "infinitydb-ai[postgres]"
-```
-
-```python
-from infinitydb.storage import open_backend
-
-store = open_backend(dsn="postgresql://user@host/infinitydb")
-store.append_turns([...])
-store.insert_atoms([...])
-```
-
-Both backends implement `StorageBackend` from `infinitydb/storage/base.py`: L0
-turns, L1 atoms with the L6 SHA-256 chain assigned inside the write transaction,
-L2 edge traversal, FTS5 / tsvector lexical search, pgvector HNSW dense search,
-L3 persona state, L4 policies, L5 reinforcement and per-user erasure. Every
-operation is scoped to one `(tenant_id, user_id)`; on PostgreSQL each transaction
-binds the tenant with `SET LOCAL` and Row-Level Security is enabled and forced.
-
-The engine is wired to both. `InfinityDB(db_path=...)` is the dependency-free
-default and the path every published number was measured on;
-`InfinityDB(dsn=..., tenant_id=...)` runs the same extraction, turn-window
-scoring, chunk assembly, budget packing, persona resolution and provenance code
-on PostgreSQL:
-
-```python
-from infinitydb import InfinityDB
-
-db = InfinityDB(dsn="postgresql://user@host/infinitydb", tenant_id="acme")
-db.add("Caroline: I work at the hospital.", user_id="caroline", ts=1_700_000_000)
-db.recall("where does Caroline work", n=10, user_id="caroline")
-```
-
-Measured on LoCoMo (4 conversations, 99 sessions, 584 questions, `k=10`,
-[backend-parity-results.json](benchmarks/arena/backend-parity-results.json)):
-evidence recall@10 **87.97% SQLite vs 88.14% PostgreSQL**; per-question agreement
-573/582 (PostgreSQL gained 5, lost 4); at `budget_tokens=420` both score
-**69.07%**, with 9 gains and 9 losses. Returned payloads are not byte-identical
-(84/584) because FTS5 and tsvector order borderline candidates differently.
-Search p50/p95 is 64/103 ms on PostgreSQL against 16/23 ms on SQLite (local
-socket, pgserver 16.2, one connection): this is a deployment choice, not a
-latency win. SQLite is single-tenant per file; on PostgreSQL each tenant gets its
-own schema selected by the connection's `search_path`, so the engine's table
-names stay tenant-local even for a superuser that bypasses Row-Level Security.
-See [docs/STORAGE.md](docs/STORAGE.md).
-
----
-
-## Sovereignty, signatures and swarm ACLs (optional)
-
-Deployments that must prove custody of memory add one extra:
-
-```bash
-pip install "infinitydb-ai[crypto]"
-```
-
-```python
-from infinitydb.crypto import SovereignVault
-
-vault = SovereignVault("memories.sealed.db", keyring_path="keys.keyring")
-vault.add("Caroline: I work at the hospital.", user_id="caroline", ts=1_700_000_000)
-vault.recall("where does Caroline work", user_id="caroline")
-# {'results': [{'fact': 'Caroline: I work at the hospital', ..., 'sealed': True, 'readable': True}], ...}
-vault.shred_entity("caroline")      # one DELETE of the data key
-# later reads: fact '[shredded]', masked 1, and verify_proof() still passes
-```
-
-Atoms are stored as AES-256-GCM ciphertext in a file separate from the keyring
-(`enc:v1:<nonce>:<ct>`), so a stolen memory file decrypts nothing and a stolen
-keyring holds no data. `verify_proof()` keeps answering after a shred because the
-SHA-256 chain is over the ciphertext. This is a **compliance mode, not a faster
-path**: sealed atoms cannot use the BM25 ranker, so the vault ranks decrypted
-payloads itself and its retrieval quality is unmeasured. The same extra adds
-`AgentProvenanceSigner` (Ed25519 over each write, verified when
-`require_signed_writes=True`) and `SwarmACL` (role-based read/write filtering,
-passed to `add()`/`recall()` as a duck-typed argument; unknown roles are denied).
-`import infinitydb` never requires `cryptography`.
-
----
-
-## Resource lifecycle (Python)
-
-Close persistent and in-memory database handles when the application is finished with
-them. Both the core engine and the high-level `AgentMemory` wrapper support context
-managers:
-
-```python
-from infinitydb import AgentMemory
-
-with AgentMemory("agent_memory.db") as memory:
-    memory.add("I prefer explicit cleanup.", user_id="agent-1")
-    facts = memory.search("cleanup", user_id="agent-1")
-```
-
-For long-lived objects managed manually, call `memory.close()` (or
-`db.close()` on the core `InfinityDB` instance). This closes the SQLite connection;
-it does not delete the database file.
-
----
-
-## Verification & Testing
-
-```bash
-pytest
-python benchmarks/reproducible.py --iterations 1000 --output benchmark-results.json
-node infinitydb-js/test.js
-```
-
-The legacy `benchmarks/benchmark.py` and `benchmarks/run_benchmark.py` commands now route to the same single-engine harness. They no longer produce synthetic competitor rankings. See [benchmark methodology](benchmarks/REPRODUCIBLE_BENCHMARK.md).
-
----
-
-## Integrations
-
-Example adapters for leading agent frameworks live in [`examples/`](examples/) in this repository. They are **not** packaged in the PyPI wheel: `pip install infinitydb-ai` gives you the engine and the MCP server, so clone the repo if you want these adapters. No cloud required. The exception is the LangGraph store below, which ships in the wheel behind an optional extra.
-
-### LangGraph
-A drop-in `langgraph.store.base.BaseStore`, so any LangGraph agent that takes a
-`store=` gets InfinityDB's ranking instead of an in-memory dict.
-`put`/`aput` ingest deterministically (no LLM call: 32.9 ms p50 per session on
-SQLite, 2.20 ms p50 per `add()` across the 100k-atom PostgreSQL run), and
-`search`/`asearch` call `recall()`, optionally with a token budget or the local
-ONNX reranker.
-```bash
-pip install "infinitydb-ai[langgraph]"
-```
-```python
-from infinitydb.integrations.langgraph import InfinityDBStore
-
-store = InfinityDBStore(db_path="agent_memory.db")
-# or, multi-tenant: InfinityDBStore(dsn="postgresql://...", tenant_id="acme")
-
-store.put(("acme", "alice", "preferences"), "diet", {"rule": "vegetarian"})
-store.search(("acme", "alice"), query="dietary restrictions", limit=5)
-```
-Namespaces map to engine `user_id`s, so recall never crosses a namespace.
-`GetOp`, `PutOp`, `SearchOp` and `ListNamespacesOp` are implemented for both
-`batch()` and `abatch()`, including metadata filters, TTL expiry/refresh and
-namespace prefix/suffix/depth queries.
-
-### LangChain
-Compatible with LangChain chains and agents.
-```python
-from examples.langchain_integration import InfinityDBLangChainMemory
-from infinitydb import InfinityDB
-
-db = InfinityDB("agent_memory.db")
-memory = InfinityDBLangChainMemory(db=db, user_id="sarah_c")
-```
-
-See `examples/langchain_integration.py` for full chain example.
-
-### CrewAI
-Shared memory with role-based partitioning and L4 governance guardrails for multi-agent teams.
-```python
-from examples.crewai_integration import InfinityDBCrewMemory
-from infinitydb import InfinityDB
-
-db = InfinityDB("agent_memory.db")
-memory = InfinityDBCrewMemory(db=db, agent_role="researcher")
-```
-
-See `examples/crewai_integration.py`.
-
-### LlamaIndex
-Drop-in conversational memory for LlamaIndex query engines, chat engines, and agent pipelines.
-```python
-from examples.llamaindex_integration import InfinityDBLlamaMemory
-
-memory = InfinityDBLlamaMemory(db_path="agent_memory.db", user_id="robert_m")
-context = memory.get(input_text="What are user requirements?")
-```
-
-See `examples/llamaindex_integration.py`.
-
-### Vercel AI SDK
-Middleware for Node.js / Next.js AI applications that enriches prompt context with local memory retrieval.
-```javascript
-const { InfinityDBVercelMemory } = require("./examples/vercel_ai_integration");
-
-const memory = new InfinityDBVercelMemory({ userId: "alex_dev" });
-const enrichedPrompt = await memory.enrichPrompt("Generate component architecture");
-```
-
-See `examples/vercel_ai_integration.js`.
-
-### Claude Code, Cursor & any MCP host
-Model Context Protocol server over stdio, zero dependencies, ten tools:
-`recall_memory` (scoped by session, entity, point-in-time and token budget),
-`entity_graph` (typed relation traversal) and `contradictions` (supersession audit),
-`add_memory`, `get_persona`, `correct_fact`, `forget`, `add_policy`,
-`verify_proof`, `stats`.
-```bash
-python -m infinitydb.mcp_server
-```
-
-Capture is the other half: MCP is pull (the agent has to decide to look), so
-`python -m infinitydb.capture --transcript <session.jsonl>` push-ingests an
-agent transcript incrementally — safe to run from a `Stop` hook after every
-turn, because a byte-offset state file means only new lines are read and
-nothing is stored twice.
-```json
-{"hooks": {"Stop": [{"hooks": [{"type": "command",
-  "command": "python -m infinitydb.capture --transcript \"$CLAUDE_TRANSCRIPT_PATH\""}]}]}}
-```
-
-See `docs/MCP_SERVER.md` for host configuration and hook setup.
-
-**Registry:** [NPM](https://www.npmjs.com/package/infinitydb) `infinitydb` | [PyPI](https://pypi.org/project/infinitydb-ai/) `infinitydb-ai` | [Smithery](https://smithery.ai/skills/diwakarsrd28/infinitydb) `diwakarsrd28/infinitydb` | [Hugging Face](https://huggingface.co/spaces/Diwakarsrd/infinitydb)
-
----
-
-## Roadmap
-
-*   **v1.4 (Current):** Dense fusion over turn windows (`index_dense(...)` then `recall(..., dense=(embedder, model, weight))`, opt-in), typed relation edges, scoped recall that holds up in a pooled multi-tenant store, typed supersession with `as_of` recall, opt-in relative-date normalisation, and the LoCoMo arena with per-question raw output. Install with `pip install -U infinitydb-ai` or `npm i infinitydb`.
-*   **v1.3:** Typed relation edges written at ingest (`relations()`, `entity_graph`), deterministic contradiction detection with a supersession audit (`contradictions()`), model-backed extraction module (`openai_extractor` / `ollama_extractor`), persona compaction, ten-tool MCP server, fast replay probe.
-*   **v1.2:** Scoped recall (`session_id` / `entities`), caller-supplied extraction hook, eight-tool MCP server, incremental transcript capture, LongMemEval + scoped-recall probes.
-*   **v1.0:** Open-source L0-L6 Brain Engine, SQLite WAL mode, Python and Node.js SDKs, local dashboard, benchmark suite.
-*   **With a key:** `python -m infinitydb.extraction --check` validates the extraction backend, then `add(..., extractor=openai_extractor())` (or `ollama_extractor()` for a free local model) turns turns into model-written facts. The hook is shipped and tested; the measured quality number is pending a key.
-*   **Next:** Direct Postgres + `pgvector` adapter for very large stores, Redis caching tier, read-time graph expansion for multi-hop questions.
-*   **Cloud (Waitlist):** Hosted multi-tenant managed clusters with SSO, RBAC, and SOC2. See [waitlist/README.md](waitlist/README.md).
-
----
-
-## Open Agent Memory Specification (OAMS-1.0)
-
-InfinityDB implements and references the [Open Agent Memory Specification (STANDARD.md)](STANDARD.md), defining the standard L0 to L6 neurosymbolic interface for AI agents under the Apache 2.0 license.
-
----
-
-## 1-Click Cloud Deployment
-
-Deploy a dedicated, persistent InfinityDB memory microservice to Fly.io or Docker:
-
-```bash
-# Local containerized deployment via Docker Compose
-docker-compose up -d
-
-# Deploy to Fly.io
-fly launch
-```
-
-REST endpoints exposed:
-* `POST /add` - Ingest dialogue turns and extract atomic facts
-* `POST /search` - Hybrid memory recall
-* `POST /recall` - Full L0-L6 recall with causal graph and policies
-* `GET /health` - Liveness check on SQLite WAL
-* `GET /stats` - Memory layer statistics
-
----
-
-## Contributing
-
-Contributions are welcome. Please open an issue to discuss design proposals before submitting pull requests.
-
-## Citation
-
-If you use InfinityDB in research, please cite: `https://github.com/infinitydb-ai/infinitydb`
+`infinitydb-evidence` exits non-zero when a check fails, and prints the known limits after the results — including the multi-hop result where plain retrieval beat our own mechanism. The claim inventory, ranked by what is weakest, is [docs/DILIGENCE.md](docs/DILIGENCE.md); the objections we cannot answer are [docs/OBJECTIONS.md](docs/OBJECTIONS.md).
+
+## Documentation
+
+| | |
+|---|---|
+| [API](docs/API.md) | Engine, `AgentMemory`, recall options, proofs |
+| [MCP server](docs/MCP_SERVER.md) | Host config, scopes, transcript capture |
+| [Integrations](docs/INTEGRATIONS.md) | LangGraph, LangChain, CrewAI, LlamaIndex, Vercel AI SDK |
+| [Audit & provenance](docs/AUDIT.md) | Bundle format, threat model, erasure receipts |
+| [Receipt spec](docs/RECEIPT-SPEC.md) | The erasure receipt format, normative, with a conformance suite |
+| [Conformance](conformance/README.md) | Verify a receipt with no dependency on InfinityDB: one file, 17 vectors |
+| [Storage](docs/STORAGE.md) | SQLite and PostgreSQL backends, tenancy |
+| [Deployment](docs/DEPLOYMENT.md) | Docker, Fly.io, REST endpoints, crypto mode |
+| [Migration](docs/MIGRATE.md) | mem0 and chat-log import |
+| [Format](docs/FORMAT.md) | The ten-year file contract |
+| [Benchmarks](benchmarks/README.md) | Method, raw rows, negative results |
+| [Roadmap](docs/ROADMAP.md) | Shipped, next, explicitly not planned |
+| [Spec conformance](docs/SPEC_CONFORMANCE.md) | Every brief clause, including the unbuilt ones |
+
+## Community
+
+Contributions are welcome — read [CONTRIBUTING.md](CONTRIBUTING.md) first. Security issues go to [SECURITY.md](SECURITY.md), never a public issue. Support and commercial deployment questions: **team@infinitydb.ai**.
+
+InfinityDB implements the [Open Agent Memory Specification (OAMS-1.0)](STANDARD.md).
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) for details.
+Apache License 2.0. See [LICENSE](LICENSE).
 
-<!-- leaderboard update -->
-
-<!-- comparison matrix update -->
-
-<!-- architecture pyramid update -->
-
-<!-- testing guide -->
-
-<!-- citation info -->
-
-<!-- launch ready -->
+**Registries:** [PyPI](https://pypi.org/project/infinitydb-ai/) `infinitydb-ai` · [NPM](https://www.npmjs.com/package/infinitydb) `infinitydb` · [Smithery](https://smithery.ai/skills/diwakarsrd28/infinitydb) · [Hugging Face demo](https://huggingface.co/spaces/Diwakarsrd/infinitydb)

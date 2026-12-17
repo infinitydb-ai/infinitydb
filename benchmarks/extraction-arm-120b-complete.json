@@ -1,0 +1,395 @@
+{
+  "schema": "infinitydb-extraction-arm/1",
+  "generated_at": "2026-12-01T18:01:05Z",
+  "dataset": "benchmarks/.cache/locomo10.json",
+  "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "dataset_conversations": 1,
+  "extractor": {
+    "label": "openai/gpt-oss-120b @ https://api.groq.com/openai/v1",
+    "spec": "groq",
+    "model": "openai/gpt-oss-120b",
+    "base_url": "https://api.groq.com/openai/v1",
+    "measured": true,
+    "cache": "benchmarks/.cache/extraction-arm-groq-120b.jsonl"
+  },
+  "settings": {
+    "top_k": 10,
+    "max_conversations": 1,
+    "max_questions_per_conversation": 1000,
+    "max_turns": null,
+    "budget_tokens": null,
+    "fuse_weight": 1.0
+  },
+  "cost": {
+    "turns": 419,
+    "unique_turns": 419,
+    "calls": 0,
+    "cache_hits": 419,
+    "errors": 0,
+    "estimated_input_tokens": 0,
+    "estimated_output_tokens": 0,
+    "estimated_total_tokens": 0,
+    "extraction_seconds": 0.0,
+    "workers": 6,
+    "extraction_errors": 0,
+    "note": "token counts are chars/4 estimates; the endpoint's own usage is not returned by the hook",
+    "facts_extracted": 758,
+    "turns_extracted": 419,
+    "turns_skipped": 0,
+    "partial": false
+  },
+  "arms": {
+    "lexical": {
+      "description": "verbatim turns, no extractor (the default path)",
+      "evidence_recall_at_k": 89.33,
+      "evidence_coverage_at_k": 90.67,
+      "recall_p50_ms": 9.46,
+      "recall_p95_ms": 16.17
+    },
+    "hybrid": {
+      "description": "verbatim turns plus extractor facts, same index",
+      "evidence_recall_at_k": 72.67,
+      "evidence_coverage_at_k": 73.33,
+      "recall_p50_ms": 10.62,
+      "recall_p95_ms": 17.82
+    },
+    "fused": {
+      "description": "facts indexed in a channel of their own, fused with the turn ranking by reciprocal rank fusion (k=60) and returned as the turn each fact came from",
+      "evidence_recall_at_k": 84.67,
+      "evidence_coverage_at_k": 85.33,
+      "recall_p50_ms": 17.89,
+      "recall_p95_ms": 28.13,
+      "fused_gains": [
+        {
+          "conversation": 0,
+          "question": "When did Melanie go camping in July?",
+          "lexical_hit": false,
+          "hybrid_hit": false,
+          "fused_hit": true
+        },
+        {
+          "conversation": 0,
+          "question": "How do Melanie and Caroline describe their journey through life together?",
+          "lexical_hit": false,
+          "hybrid_hit": false,
+          "fused_hit": true
+        },
+        {
+          "conversation": 0,
+          "question": "How did Melanie feel about her family supporting her?",
+          "lexical_hit": false,
+          "hybrid_hit": false,
+          "fused_hit": true
+        }
+      ],
+      "fused_losses": [
+        {
+          "conversation": 0,
+          "question": "When is Melanie planning on going camping?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "Where did Caroline move from 4 years ago?",
+          "lexical_hit": true,
+          "hybrid_hit": true,
+          "fused_hit": false,
+          "evidence_present_when_unbounded": true
+        },
+        {
+          "conversation": 0,
+          "question": "When did Melanie go camping in June?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "What did Melanie paint recently?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "What kind of art does Caroline make?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "Who supports Caroline when she has a negative experience?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "What symbols are important to Caroline?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "What does Melanie do with her family on hikes?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "What did Melanie and her family do while camping?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        },
+        {
+          "conversation": 0,
+          "question": "What workshop did Caroline attend recently?",
+          "lexical_hit": true,
+          "hybrid_hit": false,
+          "evidence_present_when_unbounded": true,
+          "fused_hit": false
+        }
+      ],
+      "losses_displaced_not_lost": 10,
+      "mcnemar_exact_p": 0.092285,
+      "gate": {
+        "required_points": 2.0,
+        "delta_points": -4.66,
+        "passed": false,
+        "note": "the best extraction arm must beat the lexical arm by at least 2.0 points of evidence recall@10 to be worth a model call on every write; below that it ships off by default and this run is published as a negative result"
+      },
+      "depth_per_channel": 50
+    }
+  },
+  "questions": 150,
+  "questions_with_coverage": 150,
+  "coverage_threshold": 0.75,
+  "questions_scored_from": 152,
+  "identical_payloads": 0,
+  "gains": [],
+  "losses": [
+    {
+      "conversation": 0,
+      "question": "When is Melanie planning on going camping?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "How long has Caroline had her current group of friends for?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "Where has Melanie camped?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Melanie go camping in June?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Caroline go to a pride parade during the summer?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What did Melanie paint recently?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What kind of art does Caroline make?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Caroline attend a pride parade in August?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "Who supports Caroline when she has a negative experience?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What has Melanie painted?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What symbols are important to Caroline?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Caroline encounter people on a hike and have a negative experience?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "Would Caroline be considered religious?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "Would Melanie likely enjoy the song \"The Four Seasons\" by Vivaldi?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What are some changes Caroline has faced during her transition journey?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What does Melanie do with her family on hikes?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What transgender-specific events has Caroline attended?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "When did Melanie go on a hike after the roadtrip?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "Would Melanie go on another roadtrip soon?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What did Melanie and her family do while camping?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What workshop did Caroline attend recently?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What did Caroline make for a local church?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "What did Caroline find in her neighborhood during her walk?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What kind of painting did Caroline share with Melanie on October 13, 2023?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What do Melanie's family give her?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    }
+  ],
+  "losses_displaced_not_lost": 24,
+  "mcnemar_exact_p": 0.0,
+  "ingest": {
+    "conversation_0": {
+      "lexical": {
+        "turns": 419,
+        "atoms": {
+          "turn": 419,
+          "fact": 16,
+          "fact_windows": 0
+        },
+        "ingest_p50_ms": 18.3
+      },
+      "hybrid": {
+        "turns": 419,
+        "atoms": {
+          "turn": 419,
+          "fact": 698,
+          "fact_windows": 682
+        },
+        "ingest_p50_ms": 17.36
+      },
+      "fused": {
+        "facts": 758,
+        "documents": 327
+      }
+    }
+  },
+  "gate": {
+    "required_points": 2.0,
+    "delta_points": -16.66,
+    "passed": false,
+    "note": "the best extraction arm must beat the lexical arm by at least 2.0 points of evidence recall@10 to be worth a model call on every write; below that it ships off by default and this run is published as a negative result"
+  }
+}

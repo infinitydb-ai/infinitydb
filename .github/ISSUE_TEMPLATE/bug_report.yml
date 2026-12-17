@@ -1,0 +1,75 @@
+name: Bug report
+description: Something is wrong or a documented behaviour does not happen
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not paste real conversation data or API keys. Reproduce with a
+        synthetic transcript where possible.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `pip show infinitydb-ai` or the npm package version
+      placeholder: "1.6.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      options:
+        - Python engine (`InfinityDB`)
+        - `AgentMemory` wrapper
+        - MCP server
+        - CLI (`infinitydb doctor` / `status` / `install`)
+        - TypeScript SDK
+        - LangGraph store
+        - PostgreSQL backend
+        - `[crypto]` vault
+        - Audit / erasure receipts
+        - Benchmarks
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The actual result, including the full traceback
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Smallest script that shows it. `python -m infinitydb.demo` or a 5-line snippet is ideal.
+      render: python
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "Python 3.12, Ubuntu 24.04, SQLite 3.45"
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        Security issues should not be filed here — see [SECURITY.md](../SECURITY.md).

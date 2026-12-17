@@ -42,6 +42,111 @@ summary, uploads the JSON as an artifact and attests its provenance with
 certification. The smoke suite differs in question count by design, and its delta
 column is not a comparison.
 
+## Hybrid extraction arm (the one arm that needs a key)
+
+`add(..., extractor=fn)` existed with no measurement behind it: no harness in this
+repository ever passed an extractor. `extraction_arm.py` is that measurement. Two
+stores ingest the identical conversation turn by turn — **lexical** (the default
+path) and **hybrid** (the same turns plus extractor facts) — then answer the same
+questions at the same `k`, scored by the same evidence test the parity gate uses.
+
+```bash
+python benchmarks/extraction_arm.py --extractor groq --max-convos 1 --extract-only
+python benchmarks/extraction_arm.py --extractor groq --output benchmarks/extraction-arm-results.json
+# re-score an existing cache without another API call
+python benchmarks/extraction_arm.py --extractor groq --max-convos 1 --no-extract --allow-partial
+```
+
+The endpoint is any OpenAI-compatible `/chat/completions`; the key is named by
+`--key-env` (default `GROQ_API_KEY`) and never written anywhere. `--extractor stub`
+runs the whole harness with no key and no network, and its report is labelled
+`plumbing only` — it is not a measurement.
+
+### Measured result: extraction costs recall
+
+The **gate was stated before the run**: hybrid must gain at least **2.0 points** of
+evidence recall@10 to be worth a model call on every write. It did not. Complete run
+(every turn of one LoCoMo conversation: 419 turns, 758 facts), 150 scorable
+questions, `openai/gpt-oss-120b` on Groq, published metric (substring, the same test
+the parity gate uses):
+
+| arm | evidence recall@10 | vs lexical | gains / losses | McNemar p |
+| --- | --- | --- | --- | --- |
+| lexical (default, verbatim turns) | **89.33%** | — | — | — |
+| + model facts, same index | 72.67% | −16.66 | 0 / 25 | 6.0e-8 |
+| facts in their own channel, fused (`k=60`) | 84.67% | −4.66 | 3 / 10 | 0.092 |
+| … at fact weight 0.25 | 86.00% | −3.33 | 4 / 9 | 0.267 |
+
+At `k=20` the same pattern holds with a smaller gap: lexical 93.33%, same-index
+81.33% (−12.00, 0 gains / 18 losses, p=7.6e-6), fused 91.33% (−2.00, 2/5, p=0.45).
+Paraphrase-tolerant coverage at `k=10` goes 90.67% lexical → 85.33% fused. Raw rows:
+[`extraction-arm-120b-complete.json`](extraction-arm-120b-complete.json),
+[`-complete-k20`](extraction-arm-120b-complete-k20.json),
+[`-complete-w0.25`](extraction-arm-120b-complete-w0.25.json); an earlier checkpoint on
+314 of the 419 turns is kept as [`extraction-arm-120b.json`](extraction-arm-120b.json)
+and agrees with it in direction (−11.34 at `k=10`). A weaker model
+(`gpt-oss-20b`, 214 of 419 turns, so not comparable in absolute terms)
+lost the same way: 44.00% → 36.00%, 0 gains / 12 losses, p=5.0e-4
+([rows](extraction-arm-20b.json)).
+
+Two diagnostics make it a specific result rather than a shrug:
+
+* **It is displacement, not amnesia.** 24 of the 25 losses keep the gold evidence in
+the store — a k=200 recall still returns it. The facts take rank-1..10 slots away
+from verbatim turns, which are themselves already evidence-shaped.
+* **More k does not fix it.** At k=20 the gap is −12.00 points, still with **0
+gains**; the fused arm narrows to −2.00 and still loses
+([k=20](extraction-arm-120b-complete-k20.json)). On the earlier 314-turn
+checkpoint the gap also stayed negative at k=40 (−6.67), so the trend is not a
+k artifact.
+
+### I checked the obvious fix: facts in their own channel
+
+The displacement diagnosis has an obvious repair — don't make facts compete for the
+turns' slots. So the harness carries a third arm: the same facts are indexed in a
+store of their own (one document per turn, so a fact is scored against facts, with
+facts' own corpus statistics), the two rankings are fused by reciprocal rank fusion
+(`k=60`, the constant the engine's `dense=` path uses), and each fused unit is
+returned as **the turn the fact came from** — never as the fact text, because the
+evidence test is a substring of the verbatim turn. That makes the arm a test of
+placement only: a fact can help solely by pulling its turn into the top 10.
+
+| arm | evidence recall@10 | vs lexical | gains / losses | McNemar p |
+| --- | --- | --- | --- | --- |
+| lexical (default) | 89.33% | — | — | — |
+| facts in the same index | 72.67% | −16.66 | 0 / 25 | 6.0e-8 |
+| facts in their own channel, fused | 84.67% | −4.66 | 3 / 10 | 0.092 |
+| … at fact weight 0.25 | 86.00% | −3.33 | 4 / 9 | 0.267 |
+
+The placement hypothesis was **mostly right and still not enough**. Separating the
+channels brings 21 of the 25 lost questions back and turns a 16.7-point loss into a
+4.7-point one, and it produces **3 genuine gains** — so a fact *can* promote a turn
+the lexical ranking missed. But the remaining deficit is real in size and only
+borderline in significance (p=0.092 at `k=10`, p=0.45 at `k=20`), and the weight
+sweep shows where it is heading: lowering the fact weight moves the arm toward the
+lexical baseline (−4.66 at 1.0/0.5, −3.33 at 0.25), and weight 0 *is* the lexical
+arm. There is no weight at which the facts pay for themselves. Raw rows:
+[complete](extraction-arm-120b-complete.json),
+[weight 0.25](extraction-arm-120b-complete-w0.25.json).
+
+What this does not establish: this is **one conversation of ten** (conversation 0,
+150 of the corpus's 1,986 questions), so 89.33% is not comparable to the 0.8480
+full-corpus row above — the claim is the *paired* delta between arms, never the
+absolute level. One provider, no reader model, and the second model's window is
+partial. Two arms, two negative results, one mechanism: model
+facts are evidence-shaped competitors for the same context slots, and the best
+placement tested here cannot make them net-positive. What a plausible third attempt
+would need is a *filter* rather than a fusion — a fact that is only admitted when it
+points at a turn the lexical ranking did not already return, so it can add routes
+and never take a slot from one.
+
+Extraction is cached to JSONL keyed by turn text *and* endpoint+model, so a re-score
+costs nothing, an interrupted run resumes, and one model's facts can never be reused
+under another's name. A throttled turn is never cached as "no facts": it stays
+pending and the next run pays for it. The corpus (5,880 unique turns, 1,986
+questions) is fetched by `reproduce.sh` and pinned by SHA-256; the harness records
+the dataset digest instead of committing the file.
+
 ## Budget policy and the warm working set (Tier 1)
 
 Two Tier-1 changes ship with measurements, and one of them is a negative result.
@@ -607,8 +712,11 @@ The costs, stated rather than buried:
   reranker alone.
 - **Scope.** Still one dataset, one machine, retrieval proxies only, heuristics
   and a model chosen on this data. No independent reproduction. The `mem0_nollm`
-  row is Mem0 without an LLM; Mem0 with LLM extraction remains unmeasured here
-  because this host has no Ollama.
+  row is Mem0 without an LLM. Mem0 with LLM extraction is **blocked, with the
+  reason measured**: its extraction prompt is ~8,811 tokens for a single turn
+  against an 8,000-token-per-minute free-tier ceiling (HTTP 413 on the first
+  call), and the ten-conversation corpus would cost ~54M tokens. Adapter and
+  preflight: `benchmarks/arena/systems/mem0_llm_system.py`.
 
 Reproduce the winning row (downloads two small models on first run):
 

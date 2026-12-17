@@ -21,8 +21,9 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 SERVER_NAME = "infinitydb"
 TARGETS = ("all", "cursor", "claude-code", "claude-desktop")
@@ -294,6 +295,83 @@ def doctor(db_path: str | None = None, out=print) -> int:
 # --------------------------------------------------------------------------
 # serve + argument parsing
 # --------------------------------------------------------------------------
+def check_file(path: str, out=print) -> int:
+    """Say what a memory file is and whether this reader can still read it.
+
+    This is the command a customer runs on an archive they found in a bucket: it
+    answers "does the current release still open this, and whose file is it?"
+    without opening the engine, so a newer-format file is reported rather than
+    written to. Exit status is 0 only when the file opens.
+    """
+    from infinitydb import format as format_contract
+
+    if not os.path.exists(path):
+        out(f"no file at {path}")
+        return 2
+    try:
+        info = format_contract.read_format(path)
+    except format_contract.FormatError as exc:
+        out(str(exc))
+        return 1
+    out(format_contract.describe(path))
+    if info["legacy"]:
+        out("legacy          yes (unstamped; adopted as v1 on the next write)")
+    if info["writer"]:
+        out(f"writer          {info['writer']}")
+    return 0
+
+
+def merge_command(
+    source: str,
+    target: str,
+    *,
+    user_id: str | None = None,
+    dry_run: bool = False,
+    out=print,
+) -> int:
+    """Copy one store's memory into another and verify the result."""
+    from infinitydb.merge import merge, verify_merge
+
+    report = merge(source, target, user_id=user_id, dry_run=dry_run)
+    out(str(report))
+    if dry_run:
+        return 0
+    result = verify_merge(source, target, merge_tag=report.merge_tag, user_id=user_id)
+    out(
+        f"verify          {result['atoms_checked']} atoms, "
+        f"{result['proofs_checked']} proofs, "
+        f"{len(result['proofs_failed'])} failed"
+    )
+    return 0 if result["ok"] else 1
+
+
+def upgrade_command(
+    source: str,
+    target: str | None = None,
+    *,
+    dry_run: bool = False,
+    in_place: bool = False,
+    overwrite: bool = False,
+    out=print,
+) -> int:
+    """Copy a memory file forward to the current format version, then verify it.
+
+    This upgrades the *on-disk format* of a file. Bringing memory in from another
+    product is ``infinitydb-migrate``, a different command for a different job.
+    """
+    from infinitydb.format_migrate import FormatUpgradeError, upgrade
+
+    try:
+        report = upgrade(
+            source, target, dry_run=dry_run, in_place=in_place, overwrite=overwrite
+        )
+    except (FormatUpgradeError, FileExistsError, FileNotFoundError, ValueError) as exc:
+        out(f"migrate failed: {exc}")
+        return 1
+    out(str(report))
+    return 0 if report.ok else 1
+
+
 def serve(
     transport: str = "stdio",
     host: str = "127.0.0.1",
@@ -309,6 +387,109 @@ def serve(
         mcp_server.run_sse(host, port)
         return 0
     mcp_server.run_stdio()
+    return 0
+
+
+def retain_command(
+    db_path: str,
+    policy_path: str,
+    *,
+    user_id: str | None = None,
+    apply: bool = False,
+    journal: bool = False,
+    verify: bool = False,
+    expect_plan: str | None = None,
+) -> int:
+    """Evaluate a retention policy, printing what it would do before doing it."""
+    from infinitydb.core.engine import InfinityDB
+    from infinitydb.core.policy import RetentionPolicyError, parse_rules
+
+    try:
+        payload = json.loads(Path(policy_path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(f"cannot read {policy_path}: {exc}", file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as exc:
+        print(f"{policy_path} is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    try:
+        rules = parse_rules(payload)
+    except RetentionPolicyError as exc:
+        print(f"policy rejected: {exc}", file=sys.stderr)
+        return 2
+    if not os.path.exists(db_path):
+        print(f"no memory file at {db_path}", file=sys.stderr)
+        return 2
+
+    db = InfinityDB(db_path=db_path)
+    try:
+        if verify:
+            check = db.verify_retention_journal(user_id=user_id)
+            if check["verified"]:
+                print(
+                    f"journal: {check['entries']} entr(y/ies), chain verified, "
+                    f"{check['scoped_entries']} in scope"
+                )
+            else:
+                print(f"journal: FAILED — {check['reason']}")
+            print(f"head   {check['head'] or '(empty)'}")
+            print(
+                f"{len(check['plans'])} plan(s), {len(check['policies'])} policy "
+                "digest(s) recorded"
+            )
+            return 0 if check["verified"] else 1
+        if journal:
+            rows = db.retention_journal(user_id=user_id)
+            if not rows:
+                print("retention journal: empty")
+            for row in rows:
+                print(
+                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(row['recorded_at']))}  "
+                    f"{row['rule']:<24}  {row['category']:<14}  "
+                    f"{row['fact_sha256'][:16]}  {row['atom_id']}"
+                )
+            return 0
+
+        try:
+            report = db.retain(
+                rules,
+                user_id=user_id,
+                dry_run=not apply,
+                expected_plan_hash=expect_plan,
+            )
+        except ValueError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+    finally:
+        db.close()
+
+    mode = "APPLIED" if apply else "dry run"
+    print(
+        f"retention: {len(rules)} rule(s), {mode}, "
+        f"{report['atoms_scanned']} atom(s) scanned"
+    )
+    for entry in report["rules"]:
+        print(f"  {entry['action']:<6} {entry['name']:<26} {entry['selected']} atom(s)")
+    print(
+        f"selected {report['selected']}, protected {report['protected']}, "
+        f"purged {report['purged']}"
+    )
+    for reason, count in sorted(report["skipped"].items()):
+        print(f"  skipped {count}: {reason}")
+    for item in report["sample"]:
+        print(f"  - {item['category']:<14} {item['epistemic']:<9} {item['atom_id']}")
+    print(f"policy {report['policy_digest']}")
+    print(f"plan   {report['plan_hash']}")
+    if not apply and report["selected"]:
+        print(
+            "nothing was written. approve this exact plan with:\n"
+            f"  --apply --expect-plan {report['plan_hash']}"
+        )
+    if apply and report["purged"]:
+        print(
+            "journalled in l5_retention_log. this is a row delete, not "
+            "crypto-shredding: an older backup still contains the rows."
+        )
     return 0
 
 
@@ -340,6 +521,55 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_cmd = sub.add_parser("doctor", help="end-to-end self-check")
     doctor_cmd.add_argument("--db", default=None)
 
+    check_cmd = sub.add_parser(
+        "check", help="report a file's format version and tenant, read-only"
+    )
+    check_cmd.add_argument("path", help="the .sqlite memory file to inspect")
+
+    merge_cmd = sub.add_parser(
+        "merge", help="copy one store's memory into another and verify it"
+    )
+    merge_cmd.add_argument("source", help="the store to copy from (never modified)")
+    merge_cmd.add_argument("--into", dest="target", required=True, help="the store to copy into")
+    merge_cmd.add_argument("--user", default=None, help="only copy this user's memory")
+    merge_cmd.add_argument("--dry-run", action="store_true", help="report without writing")
+
+    upgrade_cmd = sub.add_parser(
+        "upgrade",
+        help="copy a memory file forward to the current format version, verifying it",
+    )
+    upgrade_cmd.add_argument("source")
+    upgrade_cmd.add_argument("target", nargs="?", default=None)
+    upgrade_cmd.add_argument("--dry-run", action="store_true")
+    upgrade_cmd.add_argument("--in-place", action="store_true")
+    upgrade_cmd.add_argument("--overwrite", action="store_true")
+
+    retain_cmd = sub.add_parser(
+        "retain",
+        help="preview or apply a retention policy (L5 forgetting)",
+    )
+    retain_cmd.add_argument("policy", help="JSON policy file: {\"rules\": [...]}")
+    retain_cmd.add_argument(
+        "--db", default=os.path.expanduser("~/.infinitydb/memory.db"), help="memory file"
+    )
+    retain_cmd.add_argument("--user", default=None, help="only this user's atoms")
+    retain_cmd.add_argument(
+        "--apply", action="store_true", help="actually purge (default is a dry run)"
+    )
+    retain_cmd.add_argument(
+        "--journal", action="store_true", help="print what earlier runs purged"
+    )
+    retain_cmd.add_argument(
+        "--verify",
+        action="store_true",
+        help="re-walk the journal's hash chain and report the first break",
+    )
+    retain_cmd.add_argument(
+        "--expect-plan",
+        default=None,
+        help="refuse to purge unless the plan hash matches the one you approved",
+    )
+
     return parser
 
 
@@ -367,6 +597,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report["proof_chain_ok"] else 1
     if args.command == "doctor":
         return doctor(args.db)
+    if args.command == "check":
+        return check_file(args.path)
+    if args.command == "merge":
+        return merge_command(
+            args.source, args.target, user_id=args.user, dry_run=args.dry_run
+        )
+    if args.command == "upgrade":
+        return upgrade_command(
+            args.source,
+            args.target,
+            dry_run=args.dry_run,
+            in_place=args.in_place,
+            overwrite=args.overwrite,
+        )
+    if args.command == "retain":
+        return retain_command(
+            args.db,
+            args.policy,
+            user_id=args.user,
+            apply=args.apply,
+            journal=args.journal,
+            verify=args.verify,
+            expect_plan=args.expect_plan,
+        )
     parser.print_help()
     return 2
 

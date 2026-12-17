@@ -1,0 +1,35 @@
+name: Format contract
+
+# "Your memory is readable in ten years" is only checkable if something other
+# than the code making the claim can read the file. This job builds the
+# independent Rust reader, runs its own tests against the committed v1 fixture,
+# and then runs the Python tests that put both readers on the same files.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  second-reader:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust toolchain
+        run: rustc --version
+      - name: Build and test the independent reader
+        working-directory: rust/infinitydb-read
+        run: cargo test --release
+      - name: It must read the committed v1 fixture
+        run: |
+          rust/infinitydb-read/target/release/infinitydb-read \
+            tests/fixtures/format/v1.sqlite --facts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[dev]"
+      - name: Both readers must agree
+        run: pytest tests/test_rust_reader.py tests/test_format_contract.py tests/test_merge.py tests/test_format_migrate.py -q

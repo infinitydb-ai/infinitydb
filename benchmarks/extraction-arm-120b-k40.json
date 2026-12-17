@@ -1,0 +1,164 @@
+{
+  "schema": "infinitydb-extraction-arm/1",
+  "generated_at": "2026-11-30T17:23:02Z",
+  "dataset": "benchmarks/.cache/locomo10.json",
+  "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "dataset_conversations": 1,
+  "extractor": {
+    "label": "openai/gpt-oss-120b @ https://api.groq.com/openai/v1",
+    "spec": "groq",
+    "model": "openai/gpt-oss-120b",
+    "base_url": "https://api.groq.com/openai/v1",
+    "measured": true,
+    "cache": "benchmarks/.cache/extraction-arm-groq-120b.jsonl"
+  },
+  "settings": {
+    "top_k": 40,
+    "max_conversations": 1,
+    "max_questions_per_conversation": 1000,
+    "max_turns": null,
+    "budget_tokens": null
+  },
+  "cost": {
+    "turns": 419,
+    "unique_turns": 419,
+    "calls": 0,
+    "cache_hits": 314,
+    "errors": 0,
+    "estimated_input_tokens": 0,
+    "estimated_output_tokens": 0,
+    "estimated_total_tokens": 0,
+    "extraction_seconds": 0.0,
+    "workers": 6,
+    "extraction_errors": 0,
+    "note": "token counts are chars/4 estimates; the endpoint's own usage is not returned by the hook",
+    "facts_extracted": 549,
+    "turns_extracted": 314,
+    "turns_skipped": 105,
+    "partial": true
+  },
+  "arms": {
+    "lexical": {
+      "description": "verbatim turns, no extractor (the default path)",
+      "evidence_recall_at_k": 72.67,
+      "evidence_coverage_at_k": 74.0,
+      "recall_p50_ms": 8.6,
+      "recall_p95_ms": 11.27
+    },
+    "hybrid": {
+      "description": "verbatim turns plus extractor facts",
+      "evidence_recall_at_k": 66.0,
+      "evidence_coverage_at_k": 67.33,
+      "recall_p50_ms": 9.8,
+      "recall_p95_ms": 13.99
+    }
+  },
+  "questions": 150,
+  "questions_with_coverage": 150,
+  "coverage_threshold": 0.75,
+  "questions_scored_from": 152,
+  "identical_payloads": 0,
+  "gains": [],
+  "losses": [
+    {
+      "conversation": 0,
+      "question": "What is Caroline's identity?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "What is Caroline's relationship status?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "Where did Caroline move from 4 years ago?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "What activities has Melanie done with her family?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What would Caroline's political leaning likely be?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "Would Melanie likely enjoy the song \"The Four Seasons\" by Vivaldi?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What personality traits might Melanie say Caroline has?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": true
+    },
+    {
+      "conversation": 0,
+      "question": "What transgender-specific events has Caroline attended?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "What items has Melanie bought?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    },
+    {
+      "conversation": 0,
+      "question": "What did Caroline make for a local church?",
+      "lexical_hit": true,
+      "hybrid_hit": false,
+      "evidence_present_when_unbounded": false
+    }
+  ],
+  "losses_displaced_not_lost": 3,
+  "mcnemar_exact_p": 0.001953,
+  "ingest": {
+    "conversation_0": {
+      "lexical": {
+        "turns": 314,
+        "atoms": {
+          "turn": 314,
+          "fact": 12,
+          "fact_windows": 0
+        },
+        "ingest_p50_ms": 9.96
+      },
+      "hybrid": {
+        "turns": 314,
+        "atoms": {
+          "turn": 314,
+          "fact": 504,
+          "fact_windows": 492
+        },
+        "ingest_p50_ms": 11.04
+      }
+    }
+  },
+  "gate": {
+    "required_points": 2.0,
+    "delta_points": -6.67,
+    "passed": false,
+    "note": "the hybrid arm must beat the lexical arm by at least 2.0 points of evidence recall@10 to be worth a model call on every write; below that it ships off by default and this run is published as a negative result"
+  }
+}

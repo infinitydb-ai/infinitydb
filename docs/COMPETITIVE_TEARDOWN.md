@@ -56,6 +56,19 @@ date grounding is what makes temporal questions answerable later.
 for ten conversations with `infer=False`; with inference it is far more, and it
 is the reason mem0's published numbers are not comparable to ours.
 
+**How much, measured, and why the row is still missing.** The arena now ships a
+`mem0_llm` adapter (`benchmarks/arena/systems/mem0_llm_system.py`) so that mode
+can be scored on the same dataset with the same scorer. It cannot run on a
+free-tier key, and that is a measurement rather than an excuse: with the OpenAI
+client stubbed, the request mem0 2.2.1 builds for **one** turn is 35,247
+characters (~8,811 tokens) — a fixed ~8,784-token instruction block plus ~26.7
+per turn — against an advertised `x-ratelimit-limit-tokens: 8000`, so the first
+call returns `413 ... Limit 8000, Requested 8031`. All ten conversations would
+cost ~54M tokens (~271 days at 200k/day), and mem0 makes a second call per turn
+for linking. The row needs a ceiling above ~9.2k tokens per minute (paid tier or
+a local model); the adapter prints that arithmetic instead of failing 419 times.
+No h2h score is claimed for this mode.
+
 ## 2. Graphiti 0.31.2 (Zep) — bi-temporal graph
 
 **Write path** (`graphiti.py`, `add_episode` l.1334): an LLM extracts entities
@@ -254,7 +267,7 @@ All numbers: 10 LoCoMo conversations, 1,986 questions, `top_k=10`, no reader.
 | base-verb / past-tense token fix ("move" vs "moved") | found while testing capture | **0.7795** | **0.5454** | **kept** (a real bug: the candidate scored zero and was dropped) |
 | dense fusion: local MiniLM embeddings over turn windows, RRF with lexical at weight 0.3 | Graphiti hybrid retrieval (vector + full-text + graph in one call) | **0.7867** | **0.5487** | **kept**, opt-in (`dense=`): +0.9% relative recall, 8% fewer context tokens, 2.7× p50 latency. Weight is the knob — 1.0 regressed to 0.7768 |
 | session/entity scoping + in-scope IDF | MemPalace wing/room filters | 0.7799 (pooled) vs 0.7331 unscoped | 0.5450 | **kept**, measured by `scoped_probe.py` |
-| candidate hook for `extractor=` | mem0/TencentDB LLM extraction | n/a (needs a model) | n/a | **shipped as an opt-in callable**, not measured |
+| candidate hook for `extractor=` (`benchmarks/extraction_arm.py`) | mem0/TencentDB LLM extraction | 0.8933 → 0.7267 on one conversation (419 turns, 758 facts, `gpt-oss-120b`), 0 gains / 25 losses, p=6e-8; facts in their own channel, fused back to turns: 0.8467 (−0.0466, 3 gains / 10 losses, p=0.09) | n/a | **measured, negative — off by default**; 24 of 25 losses are displacement (gold evidence still reachable at k=200), and the fused variant still loses at every weight tried |
 | MMR diversity reranking | Graphiti `mmr` reranker | unchanged | unchanged | reverted (chunks do not overlap; Jaccard ≈ 0) |
 | cross-encoder `ms-marco-MiniLM-L-6` | Graphiti `cross_encoder` | 0.7852 | 0.5500 | shipped as `rerank=` plug-in, **off** (13× latency for <1%) |
 | date-window boost for "last week"-style queries | mem0 date grounding | 0.7781 | 0.5448 | reverted (no measurable effect on this dataset) |

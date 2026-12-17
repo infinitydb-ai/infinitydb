@@ -1,0 +1,20 @@
+{
+  "atoms": 4,
+  "atoms_readable": 0,
+  "digest": "935c9ce2fdce6dbb876e5404c52906ecc51329bb0154dcfabeee4a736d33fb0f",
+  "entries": [],
+  "issued_at": 1700000000.0,
+  "key_existed": true,
+  "key_fingerprint": "ab12cd34ef567890",
+  "key_present_now": false,
+  "ledger_anchor": {
+    "count": 1,
+    "head": "26b1d1998ba242490ddde9dd27c259ec63e9db8bbc2483f3dd92677ffc78f598"
+  },
+  "ledger_head": "26b1d1998ba242490ddde9dd27c259ec63e9db8bbc2483f3dd92677ffc78f598",
+  "ledger_seq": 1,
+  "receipt_version": "oams-erasure-receipt/1.0",
+  "revoked_at": 1700003600.0,
+  "tenant_id": "acme",
+  "user_id": "alice"
+}

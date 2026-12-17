@@ -43,6 +43,19 @@ with adjectives.
   benchmark or a repository can establish.
 - **No users, stars, revenue or design partners.** None of that exists in this
   repository, so none of it belongs in a pitch.
+- **Model-written facts are measured, and they lose.** The `extractor=` hook was
+  a promise with no number behind it. It has one now, and it is negative: on one
+  LoCoMo conversation (419 turns, 758 facts, 150 questions), `gpt-oss-120b` facts
+  cost **16.7 points** of evidence recall@10 (89.33% → 72.67%, 0 gains / 25
+  losses, McNemar p=6e-8); 24 of the 25 losses are *displacement*, not lost
+  memory — the gold turn is still retrievable at k=200. A weaker model
+  (`gpt-oss-20b`, partial window) lost the same way. The obvious repair was then
+  measured too: facts indexed in their own channel and fused back to turns brings
+  21 of the 25 losses back and earns 3 real gains, but still lands under the
+  default (84.67% vs 89.33%, p=0.09), and weight 0 is the default — the ladder
+  shows no setting where facts pay for themselves. Extraction is off by default
+  and these two results are the reason; do not pitch hybrid extraction
+  ([results](../benchmarks/README.md#hybrid-extraction-arm-the-one-arm-that-needs-a-key)).
 
 ## Claims to avoid
 
@@ -85,6 +98,7 @@ What a technical diligence team will ask, and where the answer lives:
 | Does it need an LLM or a vector DB? | No: zero dependencies, SQLite only |
 | What is the cost per 1,000 memories? | ingest 11 s for 10 conversations vs 544 s for mem0 on the same host |
 | How does it compare with Zep/TencentDB? | not measured — say so, and offer to run it with access |
+| And mem0 with its LLM mode on? | blocked, measured: one `add()` needs ~9,211 tokens against an 8,000 TPM free-tier ceiling (413 on the first call); ~54M tokens for the corpus. Adapter shipped: `benchmarks/arena/systems/mem0_llm_system.py` |
 | Is the memory auditable/private? | per-fact SHA-256 proof, local-first, no external calls |
 | What is the moat? | deterministic extraction + turn-window retrieval + provenance, none of which needs a model provider |
 

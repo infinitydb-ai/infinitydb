@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/infinitydb-ai/infinitydb/blob/main/SECURITY.md
+    about: Report privately by email. Do not open a public issue.
+  - name: Commercial deployment or support
+    url: mailto:team@infinitydb.ai
+    about: On-prem deployment, audit engagements and support agreements.
+  - name: Known limits and open questions
+    url: https://github.com/infinitydb-ai/infinitydb/blob/main/docs/OBJECTIONS.md
+    about: Read this before filing a claim about accuracy or comparison.

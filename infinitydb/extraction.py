@@ -28,9 +28,10 @@ import os
 import re
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
-__all__ = ["chat_extractor", "openai_extractor", "ollama_extractor", "parse_facts", "main"]
+__all__ = ["chat_extractor", "main", "ollama_extractor", "openai_extractor", "parse_facts"]
 
 SYSTEM_PROMPT = """You extract long-term memory from a single conversation turn.
 
@@ -107,6 +108,22 @@ def parse_facts(raw: str, max_facts: int = 20) -> list[dict[str, Any]]:
     return facts
 
 
+def _user_agent() -> str:
+    """Identify this client explicitly.
+
+    Several OpenAI-compatible hosts (Groq among them) sit behind Cloudflare,
+    which rejects ``Python-urllib/3.x`` with HTTP 403 and ``error code: 1010``
+    before the request ever reaches the API — a blocked User-Agent looks exactly
+    like a bad key from the caller's side. Resolved lazily because the version
+    lives in the package that owns this module.
+    """
+    try:
+        from infinitydb import __version__
+    except Exception:  # noqa: BLE001 - a missing version must not break extraction
+        return "infinitydb-extraction"
+    return f"infinitydb/{__version__}"
+
+
 def chat_extractor(
     *,
     base_url: str,
@@ -139,7 +156,7 @@ def chat_extractor(
                 {"role": "user", "content": _USER_TEMPLATE.format(turn=turn)},
             ],
         }).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": _user_agent()}
         if key:
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -215,6 +232,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", choices=["openai", "ollama"], default="openai")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", default=None)
+    parser.add_argument(
+        "--key-env",
+        default="OPENAI_API_KEY",
+        help="environment variable holding the key (e.g. GROQ_API_KEY)",
+    )
     parser.add_argument("--text", default=SAMPLE_TURN)
     args = parser.parse_args(argv)
 
@@ -230,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             extractor = openai_extractor(
                 model=args.model or "gpt-4o-mini",
+                api_key_env=args.key_env,
                 **({"base_url": args.base_url} if args.base_url else {}),
             )
         facts = extractor(args.text)

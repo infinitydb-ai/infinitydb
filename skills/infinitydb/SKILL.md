@@ -1,6 +1,6 @@
 ---
 name: infinitydb
-description: High-performance neurosymbolic long-term agent memory engine. Provides sub-5ms deterministic memory recall, causal episode tracking, dynamic persona conflict resolution, and SHA-256 cryptographic audit proofs.
+description: Local agent memory whose records can be audited. Extracts atomic facts with rules instead of a model call, keeps a SHA-256 chain from every fact back to its source sentence, and produces an erasure receipt a third party can verify offline.
 version: 1.0.0
 author: InfinityDB AI
 license: Apache-2.0
@@ -9,7 +9,7 @@ repository: https://github.com/infinitydb-ai/infinitydb
 
 # InfinityDB Agent Memory Skill
 
-InfinityDB gives autonomous AI agents persistent, verifiable long-term memory with zero external LLM extraction API costs and sub-millisecond local retrieval on SQLite WAL mode.
+InfinityDB gives AI agents persistent memory that a third party can check: no LLM call on the write or read path, one SQLite file, and an audit trail that survives the deletion it records.
 
 ---
 

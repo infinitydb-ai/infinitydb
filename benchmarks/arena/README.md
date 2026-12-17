@@ -79,6 +79,7 @@ metrics; the per-question retrieved memories stay in `results/<system>/`.
 | --- | --- | --- |
 | `infinitydb` | This repository, `infinitydb/core/engine.py` | Zero-LLM deterministic extraction; SQLite WAL; each dialogue turn is scored inside its one-turn neighbour window (porter-stemmed FTS5) and adjacent hits are merged into contiguous chunks; rare terms from the best three chunks are fed back into the query (`expansion=0.15`, light pseudo-relevance feedback). One `user_id` per conversation, `auto_supersede=False` (two speakers share a user id, so single-valued supersession would delete one speaker's facts). |
 | `mem0` | `mem0ai==2.2.1` (OSS), `fastembed==0.9.1`, `qdrant-client==1.20.0`, `onnxruntime==1.31.1` | `infer=False`: one memory per turn, embedded locally with mem0's default FastEmbed model (`thenlper/gte-large`), stored in on-disk Qdrant, retrieved by cosine similarity. No LLM at write or read time. |
+| `mem0_llm` | `mem0ai==2.2.1`, `fastembed==0.9.1`, `qdrant-client==1.20.0`, `onnxruntime==1.31.1` | `infer=True`: the mode mem0's own headline numbers come from — same per-turn ingestion and same scoring as the `mem0` row, except each `add()` calls an OpenAI-compatible model to extract facts. Configuration is environment-only (`ARENA_MEM0_LLM_MODEL`, `ARENA_MEM0_LLM_BASE_URL`, `ARENA_MEM0_LLM_KEY_ENV`, `ARENA_MEM0_TPM`). **Blocked on a free-tier key, with the reason measured** — see the section below; no score is claimed. |
 | `hybrid` | `fastembed==0.9.1` (BM25 + `thenlper/gte-large`), local only | A strong free baseline, not a product: porter-stemmed BM25 over the same verbatim turns, concatenated with dense cosine similarities via reciprocal rank fusion (k=60), one memory per turn. No LLM anywhere; it isolates how much a "BM25 + embeddings" stack gets from the same text. |
 | `infinitydb-dense` | same engine + `fastembed==0.9.1` (`sentence-transformers/all-MiniLM-L6-v2`) | The default configuration plus semantic fusion: every turn window is embedded once into `l2_vectors`, and the dense ranking is fused with the lexical ranking by reciprocal rank fusion at weight 0.3. Still no LLM. Set `ARENA_INFINITYDB_DENSE=<model>` and `ARENA_INFINITYDB_DENSE_WEIGHT=0.3` to reproduce. |
 | `tencentdb-keyword` | `@tencentdb-agent-memory/memory-tencentdb@1.0.3` (MIT), Node 26, `tsx` | Their own `executeMemorySearch` in `recall.strategy=keyword` mode: one L1 record per verbatim turn written through their store API, FTS5/BM25 retrieval, top 10. The LLM extraction pass and the embedding/vector branch were **not** run (both need a model key), so this row measures their retriever, not their full pipeline. Harness: `benchmarks/arena/systems/tencentdb_keyword/`. |
@@ -117,6 +118,48 @@ Per category (evidence recall / answer-in-context):
 | open-domain | 96 | 0.354 / 0.073 | **0.396** / 0.063 | 0.372 / **0.073** |
 | single-hop | 841 | **0.913** / **0.740** | 0.752 / 0.599 | 0.766 / 0.606 |
 | temporal | 321 | **0.798** / **0.458** | 0.744 / 0.078 | 0.737 / 0.078 |
+
+### mem0 with a model at write time (`infer=True`): blocked, and the blocker is measured
+
+Every "unmeasured" note about mem0 in this repository is about the same row: its
+default mode, where a model turns each turn into facts before anything is
+indexed. `mem0_llm` is that row's adapter — same dataset, same scoring, same
+per-turn ingestion as `mem0`; the only difference is `infer=True`. It was wired
+up and run, and it cannot produce a number on a free-tier key. Both halves of
+that sentence are measurements.
+
+The first live call was rejected before any output:
+
+```
+413 Request too large for model `openai/gpt-oss-20b` in organization ... on
+service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8031
+```
+
+Then the arithmetic, from the request mem0 actually builds. With the OpenAI
+client stubbed so no tokens were spent and no completion could perturb the
+count, the body for **one** turn is 35,247 characters — about **8,811 tokens**:
+a fixed ~8,784-token instruction block plus ~26.7 tokens per turn (35,669 for
+five turns, 37,060 for eighteen). Every free-tier chat model this key can reach
+advertises `x-ratelimit-limit-tokens: 8000` (`allam-2-7b`: 6,000, with a 7k
+context that cannot hold the prompt at all), so a single `add()` exceeds the
+entire per-minute budget before a completion token is requested. mem0 issues a
+second call per turn for linking, so the real bill is roughly double.
+
+| Quantity | Measured / derived |
+| --- | --- |
+| extraction prompt, one turn | ~8,811 tokens (stubbed client, ±10% chars/4) |
+| one `add()` with a 400-token completion | ~9,211 tokens |
+| free-tier per-minute ceiling | 8,000 tokens |
+| conv-26, 419 turns | ~3.9M tokens |
+| all ten conversations, 5,880 turns | ~54M tokens ≈ 271 days at 200k/day |
+
+So this row needs a key whose per-minute ceiling is above ~9.2k tokens (a paid
+tier, or a local model) before a single request can succeed. `worker.py --system
+mem0_llm` therefore refuses up front and prints this table instead of emitting
+419 identical 413s; `ARENA_MEM0_TPM` states the real ceiling and
+`ARENA_MEM0_ALLOW_OVER_TPM=1` overrides the refusal. The adapter and its tests
+ship so the row becomes a number the day the ceiling moves; the `infer=False` row
+above remains the only mem0 number measured in this arena.
 
 ### Reading these numbers
 

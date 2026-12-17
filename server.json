@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.infinitydb-ai/infinitydb",
+  "title": "InfinityDB",
+  "description": "Auditable agent memory: per-fact provenance, verifiable export, erasure receipts.",
+  "version": "1.7.0",
+  "websiteUrl": "https://github.com/infinitydb-ai/infinitydb",
+  "repository": {
+    "url": "https://github.com/infinitydb-ai/infinitydb",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "infinitydb-ai",
+      "version": "1.7.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "INFINITYDB_PATH",
+          "description": "SQLite memory file. Defaults to ~/.infinitydb/memory.db.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

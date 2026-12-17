@@ -1,0 +1,172 @@
+{
+  "generated_by": "conformance/make_vectors.py",
+  "spec": "docs/RECEIPT-SPEC.md",
+  "vectors": [
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "",
+        "verified": true
+      },
+      "file": "valid-single.json",
+      "note": "One erasure, no anchor supplied."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "",
+        "verified": true
+      },
+      "file": "valid-multi-entry.json",
+      "note": "Three entries for one entity, ascending seq, unanchored."
+    },
+    {
+      "anchor": {
+        "count": 2,
+        "head": "3c866eab192234a79c6ad26be7a46eb8a4ca775359fb6bf9aed447f00dd1b0bb"
+      },
+      "expected": {
+        "reason_contains": "",
+        "verified": true
+      },
+      "file": "valid-with-anchor.json",
+      "note": "The same receipt checked against the anchor published at erasure time."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "ledger_head",
+        "verified": false
+      },
+      "file": "renamed-field.json",
+      "note": "ledger_head renamed to head, digest recomputed: the classic silent break."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "ledger_anchor",
+        "verified": false
+      },
+      "file": "dropped-field.json",
+      "note": "anchor removed and the digest recomputed: must be refused by name."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "version",
+        "verified": false
+      },
+      "file": "unknown-version.json",
+      "note": "A future version with a valid digest is an unknown format, not a best effort."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "digest",
+        "verified": false
+      },
+      "file": "digest-mismatch.json",
+      "note": "The body was edited and the digest left alone."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "entries",
+        "verified": false
+      },
+      "file": "empty-entries.json",
+      "note": "A receipt that carries no ledger entry proves nothing."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "entities",
+        "verified": false
+      },
+      "file": "mixed-entities.json",
+      "note": "One entry belongs to another user with the whole chain rehashed: only the entity check can catch it."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "increasing",
+        "verified": false
+      },
+      "file": "seq-not-increasing.json",
+      "note": "Two entries claim seq 1."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "modified",
+        "verified": false
+      },
+      "file": "entry-edited.json",
+      "note": "An entry body was rewritten without rehashing it; the receipt digest still agrees."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "head",
+        "verified": false
+      },
+      "file": "head-mismatch.json",
+      "note": "ledger_head names entry 1 while the receipt ends at entry 3."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "key_present_now",
+        "verified": false
+      },
+      "file": "key-present.json",
+      "note": "The receipt admits the key is still there."
+    },
+    {
+      "anchor": null,
+      "expected": {
+        "reason_contains": "readable",
+        "verified": false
+      },
+      "file": "atoms-readable.json",
+      "note": "Two sealed atoms still decrypted at issue time."
+    },
+    {
+      "anchor": {
+        "count": 9,
+        "head": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": {
+        "reason_contains": "newer",
+        "verified": false
+      },
+      "file": "anchor-newer.json",
+      "note": "The verifier holds an anchor with more entries than the receipt recorded: rollback."
+    },
+    {
+      "anchor": {
+        "count": 3,
+        "head": "b654eccbce22cd4b413d5cb7af3a1d3fa0da257bb5966fae020aeb8caf7753a3"
+      },
+      "expected": {
+        "reason_contains": "rewritten",
+        "verified": false
+      },
+      "file": "anchor-rewritten.json",
+      "note": "The ledger was rewritten consistently before the receipt; only the published anchor catches it."
+    },
+    {
+      "anchor": {
+        "count": 1,
+        "head": "85817d0e3bb3884e5941f6e2457e2419ede67231a685cb6a59a0cc75fe0c9ebe"
+      },
+      "expected": {
+        "reason_contains": "missing",
+        "verified": false
+      },
+      "file": "anchor-entry-missing.json",
+      "note": "The receipt starts at seq 2, so the anchored seq 1 is not inside it."
+    }
+  ],
+  "version": 1
+}

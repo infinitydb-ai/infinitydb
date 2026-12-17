@@ -19,8 +19,29 @@ step "environment"
 "$PY" -V || FAILED=1
 printf 'sqlite: '; "$PY" -c "import sqlite3; print(sqlite3.sqlite_version)"
 
+step "rust engine build (unified store; optional, needs cargo)"
+# Built before pytest so tests/test_rust_engine.py runs the embedded binding
+# instead of skipping on a fresh clone.
+if command -v cargo >/dev/null 2>&1; then
+  (cd rust/infinity-engine && cargo build --release && cargo test --release -q) || FAILED=1
+else
+  echo 'skipped: cargo not on PATH; rust/infinity-engine tests will be skipped.'
+fi
+
 step "unit tests"
 "$PY" -m pytest -q tests || FAILED=1
+
+step "dependency surface (what a buyer inherits)"
+"$PY" scripts/license_audit.py --check || FAILED=1
+
+step "receipt conformance (independent verifier, no infinitydb import)"
+"$PY" conformance/make_vectors.py --check || FAILED=1
+"$PY" conformance/verify.py conformance/vectors/valid-single.json || FAILED=1
+"$PY" conformance/verify.py conformance/vectors/unknown-version.json >/dev/null 2>&1
+if [ "$?" -ne 1 ]; then
+  echo 'FAIL: the verifier accepted an unknown receipt version'
+  FAILED=1
+fi
 
 step "engine smoke (no model, no key)"
 "$PY" - <<'SMOKE' || FAILED=1

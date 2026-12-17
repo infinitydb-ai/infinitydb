@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import re
+import warnings
 from array import array
 from collections import Counter
 
@@ -32,7 +33,10 @@ from infinitydb.core.consolidation import (
     is_archival_candidate,
 )
 from infinitydb.core.consolidation import stability_days as consolidation_stability_days
+from infinitydb import format as format_contract
 from infinitydb.core.layout import build_context, order_by_zone
+from infinitydb.core.policy import chain_hash, parse_rules, plan_digest, policy_digest
+from infinitydb.hlc import HybridClock
 from infinitydb.storage.engine import open_engine_store
 
 # An unconfirmed inference decays faster than an assertion or a verified fact.
@@ -42,6 +46,23 @@ _INFERRED_STABILITY_FACTOR = 0.4
 def normalise_vector(vector: list[float]) -> list[float]:
     norm = math.sqrt(sum(value * value for value in vector)) or 1.0
     return [value / norm for value in vector]
+
+
+def _retention_entry_payload(row: Any) -> dict[str, Any]:
+    """The exact body a journal row's hash covers. Write and verify share it."""
+    return {
+        "rule": row["rule"],
+        "atom_id": row["atom_id"],
+        "user_id": row["user_id"],
+        "category": row["category"],
+        "epistemic": row["epistemic"],
+        "importance": float(row["importance"]),
+        "atom_ts": float(row["atom_ts"]),
+        "fact_sha256": row["fact_sha256"],
+        "recorded_at": float(row["recorded_at"]),
+        "plan_hash": row["plan_hash"],
+        "policy_digest": row["policy_digest"],
+    }
 
 
 def _row_field(row: Any, name: str, default: Any = None) -> Any:
@@ -298,6 +319,40 @@ class InfinityDB:
     persona conflict resolution, enterprise policies, and cryptographic proof chains.
     """
 
+    def __new__(
+        cls,
+        db_path: str = ":memory:",
+        *,
+        dsn: str | None = None,
+        backend: str = "python",
+        **_options: Any,
+    ) -> "InfinityDB":
+        """Return a :class:`RustBackend` when ``backend="rust"`` and built.
+
+        The legacy Python engine is the default and the fallback: if the
+        ``infinity-engine`` shared library is not built, a warning is emitted
+        and the legacy engine opens the file instead.
+        """
+        if backend not in ("python", "rust"):
+            raise ValueError("backend must be 'python' or 'rust'")
+        if backend == "rust":
+            if dsn is not None:
+                raise ValueError(
+                    "backend='rust' stores one SQLite file; it cannot use a PostgreSQL dsn"
+                )
+            from infinitydb.core.rust_backend import open_rust_backend
+
+            rust = open_rust_backend(db_path)
+            if rust is not None:
+                return rust  # type: ignore[return-value]
+            warnings.warn(
+                "backend='rust' requested but the infinity-engine shared library is not "
+                "built; falling back to the legacy Python engine (legacy SQLite format)",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return super().__new__(cls)
+
     def __init__(
         self,
         db_path: str = ":memory:",
@@ -307,6 +362,8 @@ class InfinityDB:
         initialize: bool = True,
         auto_consolidate_every: int | None = None,
         auto_consolidate_tau: float = DEFAULT_TAU,
+        writer_id: str | None = None,
+        backend: str = "python",
     ) -> None:
         """Open the engine on SQLite (``db_path``) or PostgreSQL (``dsn``).
 
@@ -325,6 +382,22 @@ class InfinityDB:
 
         ``initialize=False`` skips the one-time DDL, for callers that manage
         their own migrations.
+
+        ``writer_id`` turns on hybrid logical clock stamps for this writer
+        (``infinitydb.hlc``). ``None`` (the default) writes nothing extra, so the
+        file and the published ingest timing are unchanged; set it when more than
+        one process or device writes to the same logical user and the writes have
+        to be ordered. Each writer needs its own distinct id: the stamp carries
+        it, which is what makes a cross-writer order provable
+        (``timeline()`` / ``verify_total_order()``).
+
+        ``backend="rust"`` returns a :class:`infinitydb.core.rust_backend.RustBackend`
+        backed by the compiled Rust unified engine (``rust/infinity-engine``)
+        when its shared library is built. That backend implements the flat
+        memory calls (``add``, ``recall``, ``put``/``get``/``delete``, ``stats``)
+        over one SQLite file and raises ``NotImplementedError`` for the L0-L6
+        graph features. With ``backend="python"`` (the default) this class is
+        unchanged.
 
         ``auto_consolidate_every`` turns the consolidation pass into a schedule:
         after every N successful ``add()`` calls for a user, the engine runs
@@ -350,6 +423,7 @@ class InfinityDB:
             or not 0.0 <= float(auto_consolidate_tau) <= 1.0
         ):
             raise ValueError("auto_consolidate_tau must be a finite number in [0, 1]")
+        self.backend = "python"
         self.auto_consolidate_every = auto_consolidate_every
         self.auto_consolidate_tau = float(auto_consolidate_tau)
         # The most recent scheduled pass, so a caller can see what ran and when.
@@ -391,7 +465,42 @@ class InfinityDB:
         self._atom_stats_cache: tuple[int, float] | None = None
         self._atom_df_cache: dict[str, int] = {}
 
+        # Refuse a file written by a newer release *before* any DDL runs, so this
+        # reader cannot add tables to a format it does not understand.
+        if self._store.backend_name == "sqlite":
+            format_contract.guard(self.conn, path=str(self.db_path))
+
         self._init_schema()
+
+        # Record the format this build writes, once, without touching an existing
+        # stamp: a reopen must not move the file's creation time.
+        if self._store.backend_name == "sqlite":
+            format_contract.stamp(self.conn)
+            self.conn.commit()
+
+        # An HLC is opt-in per writer. Its last issued stamp is persisted so a
+        # restart while the wall clock is behind cannot reissue a stamp that is
+        # already in the file.
+        self.writer_id = writer_id
+        self.clock: HybridClock | None = None
+        self._clock_writes = 0
+        if writer_id is not None:
+            row = self.conn.execute(
+                "SELECT value FROM infinitydb_schema_meta WHERE key = 'hlc_state'"
+            ).fetchone()
+            state = json.loads(row["value"]) if row else {"node": writer_id}
+            if state.get("node") != writer_id:
+                raise ValueError(
+                    "this file's hybrid clock belongs to writer "
+                    f"{state.get('node')!r}, not {writer_id!r}: one node id per "
+                    "file, or the total order stops being a total order"
+                )
+            self.clock = HybridClock.from_dict(state)
+            # Record the writer in the format stamp too, so a reader that knows
+            # nothing about HLC tables (any other language) can still say whose
+            # file this is. INSERT OR IGNORE: never rewritten on a reopen.
+            format_contract.stamp(self.conn, writer=writer_id)
+            self.conn.commit()
 
         # Legacy key-value cache; SQLite remains the source of truth.
         self._legacy_memories: dict[str, Memory] = {
@@ -617,6 +726,23 @@ class InfinityDB:
                 ts REAL NOT NULL
             );
 
+            -- Hybrid logical clock stamps, written only when the engine was
+            -- opened with a ``writer_id``. Separate from l1_atoms so the atom row
+            -- and its L6 proof stay byte-identical with and without a clock, and
+            -- so an older file needs no column migration to gain one. The UNIQUE
+            -- index is the invariant: two writes can never share a stamp, because
+            -- the stamp carries the writer's id and a writer's counter only moves
+            -- forward.
+            CREATE TABLE IF NOT EXISTS l1_clocks (
+                atom_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                writer TEXT NOT NULL,
+                stamp TEXT NOT NULL,
+                UNIQUE (user_id, stamp)
+            );
+            CREATE INDEX IF NOT EXISTS idx_l1_clocks_user_stamp
+                ON l1_clocks(user_id, stamp);
+
             -- Tier 3 consolidation state. One row per atom a consolidation
             -- pass has touched: ``canonical_id = atom_id`` for a canonical
             -- atom, and a different id for a duplicate folded into it.
@@ -640,6 +766,36 @@ class InfinityDB:
                 ON l1_consolidation(user_id, semantic, archived);
             CREATE INDEX IF NOT EXISTS idx_l1_consolidation_canonical
                 ON l1_consolidation(canonical_id);
+
+            -- L5 retention journal. One row per atom a retention policy
+            -- purged: which rule fired, when, and the SHA-256 of the fact that
+            -- was removed. Deliberately not the fact itself — a journal that
+            -- kept a copy of what was forgotten would defeat the purge. The
+            -- row is the audit trail, not the memory.
+            --
+            -- Rows are hash-chained: ``entry_hash`` covers the row's fields and
+            -- the previous row's hash, so editing or removing a line breaks
+            -- every link after it. ``plan_hash`` binds the line to the exact
+            -- plan a human approved, and ``policy_digest`` to the policy text
+            -- that was in force, so neither can be re-described later.
+            CREATE TABLE IF NOT EXISTS l5_retention_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule TEXT NOT NULL,
+                atom_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                epistemic TEXT NOT NULL,
+                importance REAL NOT NULL,
+                atom_ts REAL NOT NULL,
+                fact_sha256 TEXT NOT NULL,
+                recorded_at REAL NOT NULL,
+                plan_hash TEXT NOT NULL DEFAULT '',
+                policy_digest TEXT NOT NULL DEFAULT '',
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_l5_retention_user
+                ON l5_retention_log(user_id, recorded_at);
 
             -- Merged L0 provenance: every evidence pointer that supports a
             -- canonical atom, including the canonical's own. The raw log rows
@@ -1419,6 +1575,19 @@ class InfinityDB:
                     """,
                     (ep_id, user_id, cause_part, effect_part, log_id, now),
                 )
+
+        # HLC stamps, inside the same transaction as the atoms they describe, so
+        # a crash can never leave a stamped id with no atom or the reverse.
+        if self.clock is not None:
+            for atom_id, _fact, _cat, _weight, _start, _end in extracted_atoms:
+                self.conn.execute(
+                    """INSERT INTO l1_clocks (atom_id, user_id, writer, stamp)
+                       VALUES (?, ?, ?, ?)""",
+                    (atom_id, user_id, self.clock.node, self.clock.tick()),
+                )
+            self._clock_writes += 1
+            if self._clock_writes % 64 == 0:
+                self._persist_clock()
 
         return log_id
 
@@ -3570,6 +3739,329 @@ class InfinityDB:
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         }
 
+    def retain(
+        self,
+        rules: Any,
+        *,
+        user_id: str | None = None,
+        dry_run: bool = True,
+        now: float | None = None,
+        sample_size: int = 10,
+        expected_plan_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate a retention policy against L1 atoms, and optionally apply it.
+
+        ``rules`` is a list of :class:`infinitydb.core.policy.RetentionRule`
+        objects or the decoded JSON they are parsed from. The default is
+        ``dry_run=True``: the same plan is computed and nothing is written, so a
+        policy can be reviewed before it deletes anything.
+
+        Rules are evaluated in order and the first match decides one atom's
+        fate: ``action="keep"`` protects it, ``action="purge"`` selects it.
+        Atoms no rule matches are left alone. A purge removes the atom, its L6
+        proof, its consolidation state and its entity edges, and deletes the L0
+        log row only when no surviving atom still points at it; one line is
+        appended to ``l5_retention_log`` per purged atom, carrying the rule name
+        and the fact's SHA-256 rather than the fact.
+
+        What this does **not** do: it is not crypto-shredding. It deletes rows,
+        so a restore of an older file can bring them back. For the property that
+        survives a restore, erase the subject through ``ErasureAttestor`` so the
+        key is revoked and the ledger can reconcile.
+        """
+        started = time.perf_counter()
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "retain() is implemented on the SQLite engine path; the "
+                "Postgres engine store does not carry the retention journal yet"
+            )
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be a boolean")
+        if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 0:
+            raise ValueError("sample_size must be a non-negative integer")
+        if user_id is not None and (not isinstance(user_id, str) or not user_id.strip()):
+            raise ValueError("user_id must be a non-empty string or None")
+        if now is not None and (
+            isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now))
+        ):
+            raise ValueError("now must be a finite Unix timestamp or None")
+        if expected_plan_hash is not None and (
+            not isinstance(expected_plan_hash, str) or len(expected_plan_hash) != 64
+        ):
+            raise ValueError("expected_plan_hash must be a 64-character hex digest or None")
+        parsed = parse_rules(rules)
+        moment = float(now) if now is not None else time.time()
+
+        atom_sql = """
+            SELECT id, user_id, fact, category, epistemic, importance, ts, access_count
+            FROM l1_atoms
+            WHERE 1 = 1
+        """
+        params: list[Any] = []
+        if user_id is not None:
+            atom_sql += " AND user_id = ?"
+            params.append(user_id)
+        atom_sql += " ORDER BY ts ASC, id ASC"
+        atoms = self.conn.execute(atom_sql, params).fetchall()
+
+        evidence: dict[str, int] = {}
+        for row in self.conn.execute(
+            "SELECT atom_id, evidence_count FROM l1_consolidation"
+        ).fetchall():
+            evidence[row["atom_id"]] = int(row["evidence_count"])
+
+        superseded: set[str] = set()
+        for row in self.conn.execute(
+            "SELECT old_atom_id, new_atom_id FROM l1_atom_relations "
+            "WHERE relation = 'supersedes'"
+        ).fetchall():
+            superseded.add(row["old_atom_id"])
+            superseded.add(row["new_atom_id"])
+
+        per_rule = {rule.name: 0 for rule in parsed}
+        selections: list[tuple[Any, str]] = []
+        protected = 0
+        skipped: dict[str, int] = {}
+        for atom in atoms:
+            matched_rule: str | None = None
+            for rule in parsed:
+                view = {
+                    "category": atom["category"],
+                    "epistemic": atom["epistemic"],
+                    "importance": atom["importance"],
+                    "ts": atom["ts"],
+                }
+                if not rule.selects(
+                    view, now=moment, evidence_count=evidence.get(atom["id"], 1)
+                ):
+                    continue
+                if rule.action == "keep":
+                    protected += 1
+                else:
+                    reason = rule.refusal(view, superseded=atom["id"] in superseded)
+                    if reason:
+                        skipped[reason] = skipped.get(reason, 0) + 1
+                    else:
+                        matched_rule = rule.name
+                break
+            if matched_rule is not None:
+                per_rule[matched_rule] += 1
+                selections.append((atom, matched_rule))
+
+        policy_hash = policy_digest(parsed)
+        plan = plan_digest(
+            parsed, user_id, [(rule_name, atom["id"]) for atom, rule_name in selections]
+        )
+        if expected_plan_hash is not None and expected_plan_hash != plan:
+            raise ValueError(
+                f"approved plan {expected_plan_hash} does not match this plan {plan}; "
+                "nothing was deleted — re-run the dry run and approve the new hash"
+            )
+
+        purged = 0
+        journalled = 0
+        if not dry_run and selections:
+            affected_users = sorted({atom["user_id"] for atom, _ in selections})
+            ids = [atom["id"] for atom, _ in selections]
+            with self.conn:
+                for start in range(0, len(ids), 400):
+                    chunk = ids[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    self.conn.execute(
+                        f"DELETE FROM l6_proof WHERE atom_id IN ({placeholders})", chunk
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_atom_relations WHERE old_atom_id IN ({placeholders}) "
+                        f"OR new_atom_id IN ({placeholders})",
+                        chunk + chunk,
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_entity_edges WHERE atom_id IN ({placeholders})", chunk
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_consolidation_evidence "
+                        f"WHERE source_atom_id IN ({placeholders}) OR atom_id IN ({placeholders})",
+                        chunk + chunk,
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM l1_consolidation WHERE atom_id IN ({placeholders})", chunk
+                    )
+                    purged += self.conn.execute(
+                        f"DELETE FROM l1_atoms WHERE id IN ({placeholders})", chunk
+                    ).rowcount
+                last = self.conn.execute(
+                    "SELECT entry_hash FROM l5_retention_log ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                previous = (last["entry_hash"] if last else "") or ""
+                chain: list[tuple[Any, ...]] = []
+                for atom, rule_name in selections:
+                    body = {
+                        "rule": rule_name,
+                        "atom_id": atom["id"],
+                        "user_id": atom["user_id"],
+                        "category": atom["category"],
+                        "epistemic": atom["epistemic"],
+                        "importance": float(atom["importance"]),
+                        "atom_ts": float(atom["ts"]),
+                        "fact_sha256": self._sha256(str(atom["fact"])),
+                        "recorded_at": moment,
+                        "plan_hash": plan,
+                        "policy_digest": policy_hash,
+                    }
+                    entry_hash = chain_hash(previous, body)
+                    chain.append(
+                        (
+                            rule_name,
+                            atom["id"],
+                            atom["user_id"],
+                            atom["category"],
+                            atom["epistemic"],
+                            float(atom["importance"]),
+                            float(atom["ts"]),
+                            body["fact_sha256"],
+                            moment,
+                            plan,
+                            policy_hash,
+                            previous,
+                            entry_hash,
+                        )
+                    )
+                    previous = entry_hash
+                self.conn.executemany(
+                    """INSERT INTO l5_retention_log
+                       (rule, atom_id, user_id, category, epistemic, importance,
+                        atom_ts, fact_sha256, recorded_at, plan_hash,
+                        policy_digest, prev_hash, entry_hash)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    chain,
+                )
+                journalled = len(selections)
+                # A log row is only removed when the purge took its last atom:
+                # other atoms may still use it as provenance.
+                for affected in affected_users:
+                    self.conn.execute(
+                        """DELETE FROM l0_logs
+                           WHERE user_id = ?
+                             AND id NOT IN (SELECT source_id FROM l1_atoms
+                                            WHERE user_id = ?)""",
+                        (affected, affected),
+                    )
+            self._semantic_cache = None
+            self._confidence_corpus_cache = None
+            self._window_stats_cache.clear()
+            self._window_df_cache.clear()
+            self._atom_stats_cache = None
+            self._atom_df_cache.clear()
+            self._window_terms.clear()
+
+        return {
+            "user_id": user_id,
+            "now": moment,
+            "dry_run": dry_run,
+            "atoms_scanned": len(atoms),
+            "selected": len(selections),
+            "purged": purged,
+            "journalled": journalled,
+            "protected": protected,
+            "skipped": skipped,
+            "plan_hash": plan,
+            "policy_digest": policy_hash,
+            "rules": [
+                {"name": rule.name, "action": rule.action, "selected": per_rule[rule.name]}
+                for rule in parsed
+            ],
+            "sample": [
+                {
+                    "atom_id": atom["id"],
+                    "user_id": atom["user_id"],
+                    "category": atom["category"],
+                    "epistemic": atom["epistemic"],
+                    "rule": rule_name,
+                }
+                for atom, rule_name in selections[:sample_size]
+            ],
+            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        }
+
+    def retention_journal(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        """Rows written by ``retain()``: rule, atom id, fact hash, timestamp."""
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "retention_journal() is implemented on the SQLite engine path"
+            )
+        sql = (
+            "SELECT id, rule, atom_id, user_id, category, epistemic, importance, "
+            "atom_ts, fact_sha256, recorded_at, plan_hash, policy_digest, "
+            "prev_hash, entry_hash FROM l5_retention_log"
+        )
+        params: list[Any] = []
+        if user_id is not None:
+            sql += " WHERE user_id = ?"
+            params.append(user_id)
+        sql += " ORDER BY id ASC"
+        return [dict(row) for row in self.conn.execute(sql, params).fetchall()]
+
+    def verify_retention_journal(self, user_id: str | None = None) -> dict[str, Any]:
+        """Re-walk the retention journal's hash chain and report the first break.
+
+        The chain is checked over *every* row, not only the requested scope,
+        because a chain is a property of the whole file: verifying one tenant's
+        slice of a tampered chain would pass while the file is still wrong. The
+        scope only narrows the counts that are reported back.
+
+        A clean result means no journal line was edited, reordered, duplicated
+        or removed since it was written. It does **not** mean the store still
+        holds no copy of those facts — that needs the store itself, which is why
+        the head hash is the thing to publish somewhere outside the backup.
+        """
+        if self._store.backend_name != "sqlite":
+            raise NotImplementedError(
+                "verify_retention_journal() is implemented on the SQLite engine path"
+            )
+        rows = self.conn.execute(
+            "SELECT id, rule, atom_id, user_id, category, epistemic, importance, "
+            "atom_ts, fact_sha256, recorded_at, plan_hash, policy_digest, "
+            "prev_hash, entry_hash FROM l5_retention_log ORDER BY id ASC"
+        ).fetchall()
+        previous = ""
+        verified = True
+        broken_at: int | None = None
+        reason = ""
+        scoped = 0
+        plans: set[str] = set()
+        policies: set[str] = set()
+        for row in rows:
+            if row["prev_hash"] != previous:
+                verified = False
+                broken_at = int(row["id"])
+                reason = (
+                    f"entry {row['id']} does not follow the previous entry "
+                    f"(expected prev {previous[:16] or 'genesis'}, found "
+                    f"{row['prev_hash'][:16] or 'genesis'})"
+                )
+                break
+            expected = chain_hash(previous, _retention_entry_payload(row))
+            if row["entry_hash"] != expected:
+                verified = False
+                broken_at = int(row["id"])
+                reason = f"entry {row['id']} was modified (hash mismatch)"
+                break
+            previous = row["entry_hash"]
+            if user_id is None or row["user_id"] == user_id:
+                scoped += 1
+                plans.add(row["plan_hash"])
+                policies.add(row["policy_digest"])
+        return {
+            "entries": len(rows),
+            "scoped_entries": scoped,
+            "verified": verified,
+            "head": previous,
+            "broken_at": broken_at,
+            "reason": reason,
+            "plans": sorted(plans),
+            "policies": sorted(policies),
+        }
+
     def consolidation_provenance(
         self, canonical_id: str, user_id: str | None = None
     ) -> dict[str, Any] | None:
@@ -3991,8 +4483,96 @@ class InfinityDB:
             "l4_tenant_policies_deleted": c4,
         }
 
+    def _persist_clock(self) -> None:
+        """Save the clock's last stamp so a restart cannot reissue it."""
+        if self.clock is None or self._store.backend_name != "sqlite":
+            return
+        self.conn.execute(
+            "INSERT INTO infinitydb_schema_meta(key, value) VALUES ('hlc_state', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (json.dumps(self.clock.to_dict()),),
+        )
+
+    def timeline(self, user_id: str, *, limit: int | None = None) -> list[dict[str, Any]]:
+        """This user's atoms in hybrid logical clock order, one row per atom.
+
+        Empty when the engine was opened without a ``writer_id``: the stamps do
+        not exist rather than being reconstructed from wall time, because a
+        guessed order is not evidence of anything.
+        """
+        sql = (
+            "SELECT c.atom_id, c.stamp, c.writer, a.fact, a.ts, a.recorded_at "
+            "FROM l1_clocks c JOIN l1_atoms a ON a.id = c.atom_id "
+            "WHERE c.user_id = ? ORDER BY c.stamp ASC"
+        )
+        params: list[Any] = [user_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [dict(row) for row in self.conn.execute(sql, params)]
+
+    def verify_total_order(self, user_id: str | None = None) -> dict[str, Any]:
+        """Prove the stamps form one strict total order, or say where they do not.
+
+        Checks: every stamp parses, no stamp repeats, the stamps sort the same
+        way in Python and in SQLite, and every stamp has a live atom. Returns a
+        report rather than raising, because this is meant to run in a release
+        check and print what failed.
+        """
+        from infinitydb.hlc import StampError, total_order
+
+        where, params = ("WHERE user_id = ?", (user_id,)) if user_id else ("", ())
+        rows = self.conn.execute(
+            f"SELECT c.atom_id, c.user_id, c.stamp FROM l1_clocks c {where}", params
+        ).fetchall()
+        report: dict[str, Any] = {
+            "stamps": len(rows),
+            "writers": [],
+            "problems": [],
+            "ok": True,
+        }
+        by_user: dict[str, list[str]] = {}
+        writers = set()
+        for row in rows:
+            by_user.setdefault(row["user_id"], []).append(row["stamp"])
+            writers.add(row["stamp"].rsplit("-", 1)[-1])
+        report["writers"] = sorted(writers)
+        for scope, stamps in by_user.items():
+            try:
+                ordered = total_order(stamps)
+            except StampError as exc:
+                report["ok"] = False
+                report["problems"].append(f"{scope}: {exc}")
+                continue
+            sqlite_order = [
+                row["stamp"]
+                for row in self.conn.execute(
+                    "SELECT stamp FROM l1_clocks WHERE user_id = ? ORDER BY stamp ASC",
+                    (scope,),
+                )
+            ]
+            if ordered != sqlite_order:
+                report["ok"] = False
+                report["problems"].append(
+                    f"{scope}: Python and SQLite disagree on stamp order"
+                )
+        orphans = self.conn.execute(
+            "SELECT count(*) FROM l1_clocks c "
+            "WHERE NOT EXISTS (SELECT 1 FROM l1_atoms a WHERE a.id = c.atom_id)"
+        ).fetchone()[0]
+        if orphans:
+            report["ok"] = False
+            report["problems"].append(f"{orphans} stamp(s) without an atom")
+        return report
+
     def close(self) -> None:
         """Close the connection and release its file, WAL or pool handles."""
+        if self.clock is not None and self._store.backend_name == "sqlite":
+            try:
+                self._persist_clock()
+                self.conn.commit()
+            except Exception:  # pragma: no cover - closing must not raise
+                pass
         self._store.close()
 
     def __enter__(self) -> "InfinityDB":
@@ -4040,6 +4620,8 @@ class InfinityDB:
             "l6_cryptographic_proofs": l6_count,
             "backend": "SQLite-WAL" if self._store.backend_name == "sqlite" else "PostgreSQL",
             "tenant_id": self.tenant_id,
+            "format_version": format_contract.FORMAT_VERSION,
+            "writer_id": self.writer_id,
             # This is a design target, not a measured latency guarantee.
             "p95_recall_target_ms": "<5.0",
         }
