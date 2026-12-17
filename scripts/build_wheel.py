@@ -153,9 +153,15 @@ def build_wheel(
             "",
         ]
     ).encode("utf-8")
-    entry_points = "".join(
-        f"{script} = {target}\n" for script, target in sorted(scripts.items())
-    ).encode("utf-8")
+    entry_points_text = (
+        "[console_scripts]\n"
+        + "".join(
+            f"{script} = {target}\n" for script, target in sorted(scripts.items())
+        )
+        if scripts
+        else ""
+    )
+    entry_points = entry_points_text.encode("utf-8")
     files.extend(
         [
             (f"{dist_info}/METADATA", metadata),

@@ -82,6 +82,11 @@ def test_build_wheel_accepts_platform_tag_and_lib_path(tmp_path):
         assert f"infinitydb/_native/{lib_name}" in names
         wheel_meta = archive.read(next(n for n in names if n.endswith(".dist-info/WHEEL")))
         assert "Tag: py3-none-manylinux_2_28_x86_64" in wheel_meta.decode("utf-8")
+        entry_points = archive.read(
+            next(n for n in names if n.endswith(".dist-info/entry_points.txt"))
+        ).decode("utf-8")
+        assert entry_points.startswith("[console_scripts]\n")
+        assert "infinitydb = infinitydb.cli:main\n" in entry_points
 
 
 def test_library_discovery_checks_bundled_native_dir():
