@@ -1,15 +1,9 @@
 name: Build Cross-Platform Wheels
 
 on:
+  # Manual wheel-matrix check only. Version tags build and publish all wheels
+  # through publish-pypi.yml, which has the PyPI trusted publisher.
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish the built wheels to PyPI after the smoke tests pass"
-        type: boolean
-        default: false
-  push:
-    tags:
-      - "v*"
 
 jobs:
   linux-wheels:
@@ -170,34 +164,3 @@ jobs:
         with:
           name: wheel-win_amd64
           path: dist/*.whl
-
-  publish-pypi:
-    # Runs on version tags, or on a manual dispatch with publish=true, after
-    # all four platform wheels build and pass their smoke tests. Uses the same
-    # `PYPI_API_TOKEN` secret and `pypi` environment as publish-pypi.yml.
-    # Trusted Publishing (OIDC) can replace the token once a PyPI trusted
-    # publisher is registered for this workflow file and environment.
-    # The pure-Python wheel and sdist are published by publish-pypi.yml.
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
-    needs: [linux-wheels, macos-wheel, windows-wheel]
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Download all platform wheels
-        uses: actions/download-artifact@v4
-        with:
-          pattern: wheel-*
-          path: dist
-          merge-multiple: true
-
-      - name: Show wheels to publish
-        run: ls -l dist/*.whl
-
-      - name: Publish wheels to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist
-          password: ${{ secrets.PYPI_API_TOKEN }}
