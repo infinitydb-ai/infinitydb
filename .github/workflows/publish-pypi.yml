@@ -7,7 +7,171 @@ on:
   workflow_dispatch:
 
 jobs:
+  linux-wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            platform_tag: manylinux_2_28_x86_64
+          - runner: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            platform_tag: manylinux_2_28_aarch64
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Build release engine library
+        working-directory: rust/infinity-engine
+        run: cargo build --release
+
+      - name: Build py3-none platform wheel
+        run: |
+          python3 scripts/build_wheel.py \
+            --lib-path rust/infinity-engine/target/release/libinfinity_engine.so \
+            --platform-tag ${{ matrix.platform_tag }}
+
+      - name: Verify manylinux ABI symbols
+        run: auditwheel show dist/*.whl
+
+      - name: Smoke-test wheel installation
+        run: |
+          python3 -m venv .venv-smoke
+          .venv-smoke/bin/pip install --no-deps dist/*.whl
+          # -I keeps the repo checkout on the cwd out of sys.path, so the
+          # import comes from the installed wheel, not the source tree.
+          .venv-smoke/bin/python -I - <<'PY'
+          from pathlib import Path
+          from infinitydb.rust_engine import RustInfinityDB, engine_library_path
+
+          lib = engine_library_path()
+          assert lib is not None and lib.parent.name == "_native", lib
+          assert "site-packages" in str(lib), lib
+          with RustInfinityDB(":memory:") as db:
+              record = db.add_memory("smoke test", tenant="t")
+              assert record["external_id"]
+              assert db.search("smoke", tenant="t")["results"]
+          print("wheel OK:", lib)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.platform_tag }}
+          path: dist/*.whl
+
+  macos-wheel:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          "$HOME/.cargo/bin/rustup" target add aarch64-apple-darwin
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Build release engine library
+        working-directory: rust/infinity-engine
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build py3-none platform wheel
+        run: |
+          python3 scripts/build_wheel.py \
+            --lib-path rust/infinity-engine/target/aarch64-apple-darwin/release/libinfinity_engine.dylib \
+            --platform-tag macosx_11_0_arm64
+
+      - name: Smoke-test wheel installation
+        run: |
+          python3 -m venv .venv-smoke
+          .venv-smoke/bin/pip install --no-deps dist/*.whl
+          # -I keeps the repo checkout on the cwd out of sys.path, so the
+          # import comes from the installed wheel, not the source tree.
+          .venv-smoke/bin/python -I - <<'PY'
+          from pathlib import Path
+          from infinitydb.rust_engine import RustInfinityDB, engine_library_path
+
+          lib = engine_library_path()
+          assert lib is not None and lib.parent.name == "_native", lib
+          assert "site-packages" in str(lib), lib
+          with RustInfinityDB(":memory:") as db:
+              record = db.add_memory("smoke test", tenant="t")
+              assert record["external_id"]
+              assert db.search("smoke", tenant="t")["results"]
+          print("wheel OK:", lib)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macosx_11_0_arm64
+          path: dist/*.whl
+
+  windows-wheel:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          "$HOME/.cargo/bin/rustup" target add x86_64-pc-windows-msvc
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Build release engine library
+        working-directory: rust/infinity-engine
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build py3-none platform wheel
+        run: |
+          python scripts/build_wheel.py \
+            --lib-path rust/infinity-engine/target/x86_64-pc-windows-msvc/release/infinity_engine.dll \
+            --platform-tag win_amd64
+
+      - name: Smoke-test wheel installation
+        run: |
+          python -m venv .venv-smoke
+          .venv-smoke/Scripts/pip install --no-deps dist/*.whl
+          # -I keeps the repo checkout on the cwd out of sys.path, so the
+          # import comes from the installed wheel, not the source tree.
+          .venv-smoke/Scripts/python -I - <<'PY'
+          from pathlib import Path
+          from infinitydb.rust_engine import RustInfinityDB, engine_library_path
+
+          lib = engine_library_path()
+          assert lib is not None and lib.parent.name == "_native", lib
+          assert "site-packages" in str(lib), lib
+          with RustInfinityDB(":memory:") as db:
+              record = db.add_memory("smoke test", tenant="t")
+              assert record["external_id"]
+              assert db.search("smoke", tenant="t")["results"]
+          print("wheel OK:", lib)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-win_amd64
+          path: dist/*.whl
+
   publish-pypi:
+    # Builds first: the four platform wheels are smoke-tested, then this job
+    # builds the sdist and pure-Python wheel and uploads every file with
+    # PyPI Trusted Publishing (OIDC). PyPI has a trusted publisher registered
+    # for this workflow file and the `pypi` environment.
+    needs: [linux-wheels, macos-wheel, windows-wheel]
     runs-on: ubuntu-latest
     # Must match the "Environment" field of the PyPI trusted publisher
     # (pypi.org -> Your projects -> infinitydb-ai -> Publishing).
@@ -34,8 +198,20 @@ jobs:
       - name: Check package
         run: twine check dist/*
 
+      - name: Download all platform wheels
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+
+      - name: Show files to publish
+        run: ls -l dist/*
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-
+          packages-dir: dist
+          # A rerun on the same tag skips files already on PyPI (for example
+          # the sdist and pure wheel uploaded before the platform wheels).
+          skip-existing: true
