@@ -171,7 +171,7 @@ jobs:
     # builds the sdist and pure-Python wheel and uploads every file with
     # PyPI Trusted Publishing (OIDC). PyPI has a trusted publisher registered
     # for this workflow file and the `pypi` environment.
-    needs: [linux-wheels, macos-wheel, windows-wheel]
+    needs: [linux-wheels, windows-wheel]
     runs-on: ubuntu-latest
     # Must match the "Environment" field of the PyPI trusted publisher
     # (pypi.org -> Your projects -> infinitydb-ai -> Publishing).
