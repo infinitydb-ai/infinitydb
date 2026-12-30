@@ -16,6 +16,12 @@ module is that seam, and nothing more: a selector receives candidate edges and
 may veto them. It does not rank, it does not rewrite the query, and it is not
 called anywhere in the default path.
 
+**Closed 2026-12-17.** Phase 2g measured the equal-slot control: plain retrieval
+with the same number of slots scores 0.5714 against 0.5167 for the best bridge
+arm (subject selector, witnesses appended, 249 questions). Nothing here is
+shippable as a retrieval improvement; the typed graph stays an explicit query
+surface and `recall_with_bridges` stays opt-in for inspection only.
+
 A selector's job is to be **beaten**. ``PredicateBridge`` is the strongest gate
 that can be written without a parser; a learned selector has to outperform it on
 held-out multi-hop recall to justify its inference cost.

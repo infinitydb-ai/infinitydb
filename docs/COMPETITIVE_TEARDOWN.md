@@ -208,7 +208,7 @@ harness can run "InfinityDB + a model" whenever someone supplies one.
 | Typed relation graph | traversal, LLM-built | bfs, LLM-built | edges written at ingest, `relations()` |
 | Contradiction handling | LLM detects | LLM detects | rule-based supersession + audit trail (`contradictions()`) |
 | Agent transcript capture | no | no | `python -m infinitydb.capture` |
-| MCP tool surface | no | no | 10 tools (recall, add, persona, correct, forget, policy, proof, graph, contradictions, stats) |
+| MCP tool surface | no | no | 18 tools (recall, add, persona, correct, forget, policy, proof, graph, contradictions, stats) |
 | Third-party dependencies | many | many | **zero** |
 
 ## Gap list, in priority order
@@ -225,7 +225,7 @@ incremental transcript capture. What is left:
    mistake this repo already retracted. The mitigation is honest: our
    deterministic extraction is a floor, and the retrieval layer is strong enough
    that it still leads on the one competitor we can run.
-2. **Graph traversal at read time (built, gate failed).** Typed edges are now
+2. **Graph traversal at read time (closed, gate failed).** Typed edges are
    written at ingest and `relations(hops=2)` walks them, including inbound hops
    through a shared object. Feeding those reached terms into recall was measured
    and rejected: multi-hop evidence recall fell 0.4939 → 0.4484 and single-hop
@@ -233,13 +233,12 @@ incremental transcript capture. What is left:
    BM25 query imports distractors faster than it finds the bridge. The graph
    therefore ships as an explicit query surface (`relations`, `entity_graph`),
    not as a ranking hint. A *compositional* second pass was then built and also
-   failed: asking the bridge value as its own query and giving it the tail slots
-   scored 0.4863 multi-hop at one slot and 0.4754 at two (single-hop 0.9110 /
-   0.9075). Inspecting the bridges showed why — the deterministic patterns
-   extract phrases like "all the yellow leaves" for a question about where
-   someone works, so the second pass spends real evidence slots on noise. The
-   decision rule that separates a bridge from a coincidence is exactly the part
-   a model does. That is gate 2, and it is why multi-hop stays open.
+   failed (0.4863 at one slot, 0.4754 at two). The additive-witness variant
+   (Phase 2f) gained +0.0228 at cap 8, but Phase 2g showed the equal-slot
+   baseline wins (0.5714 vs 0.5167), so the gain was context, not bridges.
+   **Closed 2026-12-17:** the decision rule that separates a bridge from a
+   coincidence is the part a model does; without one, multi-hop stays at 0.494.
+   `recall_with_bridges` remains opt-in for inspection only.
 3. **Free-text contradiction detection (partly closed).** Same subject, same
    typed predicate and a different object now supersedes the older fact, as does
    opposite polarity of the same object; `contradictions()` returns the audit

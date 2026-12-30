@@ -382,6 +382,34 @@ python benchmarks/rust_head_to_head.py --include-external --sizes 1000,10000,500
     --queries 200 --output benchmarks/rust_head_to_head_results.json
 ```
 
+## Event log and replay
+
+The engine keeps an append-only `events` table in the same SQLite file. Each
+`add_memory` call appends a `remember` event inside the same transaction as the
+record, so a committed memory always has its log row. Each row links to the
+previous row by SHA-256, so edits to a row break the chain at that row
+(`verify()`). `replay` derives facts from `assert` events in event-time order
+and prints a JSON report; `as_of(ts)` verifies the chain first and fails closed
+when it is broken. `replay --path <db> --head <hash>` and `verify_head(expected)`
+compare the chain head with a hash kept **outside** the database. Store that
+head hash elsewhere (a log, a separate signed checkpoint, another system): a
+shortened chain is internally valid, and a head kept in the same mutable file
+can be rewritten by anyone who can rewrite the events. Together these checks
+make the log tamper-evident against local edits; they do not make it
+immutable against someone who controls the database and the external anchor.
+
+Checkpoint rotation and recovery: record `{head, seq, date}` each time you
+anchor (for example once per backup or per day) in an append-only external list,
+not only the latest value, so an old copy can still prove a later chain. Keep at
+least one copy outside the backup system that holds the database. To recover,
+restore a database copy, call `verify_head` with the checkpoint from that copy's
+date, then replay forward from the event log. If the anchor is lost, `verify()`
+still detects edits inside the remaining chain, but it cannot detect a shortened
+tail; treat the log as unanchored until a new checkpoint is recorded. A restored
+older database with a newer expected head fails `verify_head`, which is the
+correct result; restore the matching backup or accept the older state as a
+new anchor.
+
 Python tests: `tests/test_rust_engine.py` and the Rust-only cases in
 `tests/test_langgraph_store.py` (skipped automatically when the shared library
 is not built; `scripts/verify.sh` builds it before pytest when cargo is

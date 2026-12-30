@@ -41,6 +41,19 @@ infinitydb doctor
 
 > **The PyPI name is `infinitydb-ai`.** `pip install infinitydb` installs an unrelated project by a different author. The npm package is `infinitydb`.
 
+## Watch memory change, then prove it
+
+```bash
+infinitydb replay
+```
+
+In-memory, no model call, no network. It writes two sessions, recalls what the
+agent knows now and what it knew before the change, lists the contradictions it
+detected (nothing is deleted), replays the stored history in event-time order,
+and verifies the provenance of each answer against its source sentence. Exit
+code 0 means every check held. `--json` or `--out report.json` gives a
+shareable report with a deterministic `state_digest`.
+
 ## Prove the deletion story in one command
 
 The claim that matters here is checkable, so check it before reading anything else:
@@ -104,21 +117,21 @@ infinitydb-migrate mem0-export.json --db memory.db --user alice --dry-run
 
 Reproducible head-to-head harness, actual memory systems, public LoCoMo dataset, pinned versions, per-question raw output committed: [benchmarks/arena](benchmarks/arena/README.md).
 
-Measured 2026-11-10 on one 8-vCPU CPU-only host, all 10 conversations, 1,986 questions, top-10 retrieval, no LLM at write or read time:
+Default row measured 2026-11-18 on one CPU-only host, all 10 conversations, 1,986 questions, top-10 retrieval, no LLM at write or read time (`benchmarks/arena/results/scores/summary.json`, commit `2572d08`). Comparator rows are from the 2026-11-10 run and were not rerun after the default changed (marked *):
 
 | System | evidence recall@10 | answer in context | context tokens | ingest | search p50 |
 | --- | --- | --- | --- | --- | --- |
-| **InfinityDB** | **0.8480** | **0.5935** | 1426 | **7.5 s** | **13.1 ms** |
-| **InfinityDB**, `dense=` (local MiniLM fusion) | 0.787 | 0.549 | **652** | 8.0 s | 29.0 ms |
-| **InfinityDB**, `budget_tokens=320` | 0.696 | 0.479 | 325 | 8.4 s | 10.8 ms |
-| mem0 2.2.1 OSS (`infer=False`) | 0.678 | 0.386 | **321** | 544.3 s | 152.1 ms |
-| TencentDB Agent Memory 1.0.3, keyword/FTS mode (no LLM) | 0.525 | — | — | — | — |
-| Free BM25 + dense hybrid, RRF-fused | 0.676 | 0.389 | **314** | 582.2 s | 151.9 ms |
-| InfinityDB, atom-only ablation | 0.498 | 0.355 | 329 | 7.9 s | 5.1 ms |
+| **InfinityDB** (default) | **0.8480** | **0.5935** | 1426 | **11.9 s** | **13.1 ms** |
+| **InfinityDB**, `dense=` (local MiniLM fusion) * | 0.787 | 0.549 | **652** | 8.0 s | 29.0 ms |
+| **InfinityDB**, `budget_tokens=320` * | 0.696 | 0.479 | 325 | 8.4 s | 10.8 ms |
+| mem0 2.2.1 OSS (`infer=False`) * | 0.678 | 0.386 | **321** | 544.3 s | 152.1 ms |
+| TencentDB Agent Memory 1.0.3, keyword/FTS mode (no LLM) * | 0.525 | — | — | — | — |
+| Free BM25 + dense hybrid, RRF-fused * | 0.676 | 0.389 | **314** | 582.2 s | 151.9 ms |
+| InfinityDB, atom-only ablation * | 0.498 | 0.355 | 329 | 7.9 s | 5.1 ms |
 
-- Retrieves **+15.0% relative** more evidence and puts the gold answer in context **+41% relative** more often than mem0's no-LLM mode, at **~72× faster ingestion** and **~12× lower search latency** — with ~2.2× more context by default.
-- The context gap is closable: `recall(..., budget_tokens=N)` packs into a word budget. At mem0's ~320-word context, InfinityDB still leads on evidence recall (0.696 vs 0.678) and finds the gold answer 24% more often.
-- Scoped recall holds in a crowded store: pooling all ten conversations drops recall from 0.8480 to 0.733, and `session_id=` restores **0.8480** — identical to ten separate databases, at 40 ms p50 across a 10× larger corpus.
+- Against mem0's no-LLM mode, the current default retrieves **+25% relative** more evidence and puts the gold answer in context **+54% relative** more often, at **~46× faster ingestion** and **~12× lower search latency** — with ~4.4× more context by default (1426 vs 321 words).
+- The context gap is closable: `recall(..., budget_tokens=N)` packs into a word budget. In the earlier run, at mem0's ~320-word context, InfinityDB led on evidence recall (0.696 vs 0.678) and found the gold answer 30% more often (0.5019 vs 0.3864).
+- Scoped recall holds in a crowded store (2026-11-18 run): pooling all ten conversations drops recall from 0.8480 to 0.733, and `session_id=` restores **0.8480** — identical to ten separate databases, at 40 ms p50 across a 10× larger corpus.
 
 **Rust unified engine, head-to-head with the Python engine and a SQLite FTS5 + sqlite-vec baseline (synthetic, not LoCoMo).** Measured 2026-12-16 on one 4-vCPU Linux x86_64 host, 10 tenants, 32-dim hash vectors, 200 queries per mode per size, top-5; full table, earlier run, a negative result on the memory budget, and limits in [docs/RUST_ENGINE.md](docs/RUST_ENGINE.md#measured), raw JSON in `benchmarks/rust_head_to_head_results.json`. At 50,000 records, `RustInfinityDB` (embedded, `max_ram_mb=64`) ran lexical search at 17.2 ms p50 and hybrid search at 35.1 ms p50, with 81.7 MB embedded peak RSS; the HTTP server process peaked at 51.4 MB and served hybrid search at 36.2 ms p50. The Python engine ran lexical search at 81.2 ms p50 and hybrid at 79.1 ms p50 in 59.5 MB RSS. An external baseline (one SQLite file, FTS5 + `sqlite-vec` 0.1.9, `--include-external`) beat all InfinityDB systems at 50k p50 and footprint: lexical 15.4 ms, hybrid 16.1 ms, 36.5 MB RSS, 28.2 MB file, 2,615 writes/s; Rust kept the tighter p95/p99 tail (lexical p95 26.1 ms vs 55.1 ms, hybrid p99 49.1 ms vs 71.2 ms). The Python, embedded and HTTP rows are three implementations of this project; none of this is a vendor-memory-product or LoCoMo/LongMemEval accuracy claim.
 

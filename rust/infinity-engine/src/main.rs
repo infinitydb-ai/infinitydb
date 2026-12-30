@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use infinity_engine::{AddMemory, Engine, SearchRequest, ENGINE_VERSION};
+use infinity_engine::{AddMemory, Engine, EventStore, SearchRequest, ENGINE_VERSION};
 use serde_json::json;
 
 fn usage() -> ! {
@@ -14,7 +14,8 @@ usage:
   infinitydb-engine add    --path <db> --content <text> [--tenant t] [--session s] [--id id] [--ttl seconds]
   infinitydb-engine search --path <db> --query <text> [--tenant t] [--session s] [--limit n] [--budget-tokens n] [--mode hybrid|lexical|vector|recent]
   infinitydb-engine stats  --path <db>
-  infinitydb-engine import --path <db> --legacy <old.sqlite> [--archive]"
+  infinitydb-engine import --path <db> --legacy <old.sqlite> [--archive]
+  infinitydb-engine replay --path <db> [--head <hash>]"
     );
     std::process::exit(2)
 }
@@ -119,6 +120,28 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 Ok(())
             } else {
                 Err("import counts did not verify; legacy file was not archived".into())
+            }
+        }
+        "replay" => {
+            let path = require(rest, "path");
+            let store = EventStore::open(&path).map_err(|e| e.to_string())?;
+            if let Some(expected) = value_of(rest, "head") {
+                let report = store.verify_head(&expected).map_err(|e| e.to_string())?;
+                if report.valid {
+                    Ok(())
+                } else if report.first_bad_seq.is_some() {
+                    Err("event hash chain is broken".into())
+                } else {
+                    Err("event chain head does not match the expected hash".into())
+                }
+            } else {
+                let replay = store.replay().map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&replay).unwrap());
+                if replay.ok {
+                    Ok(())
+                } else {
+                    Err("event hash chain is broken".into())
+                }
             }
         }
         other => Err(format!("unknown command: {other}")),

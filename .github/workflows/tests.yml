@@ -26,7 +26,17 @@ jobs:
         with:
           node-version: "20"
       - run: npm install --prefix infinitydb-js
-      - run: node infinitydb-js/test.js
+      - run: npm test --prefix infinitydb-js
+
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --manifest-path rust/infinity-engine/Cargo.toml --check
+      - run: cargo test --manifest-path rust/infinity-engine/Cargo.toml
 
 
   # The wheel is the artifact users actually get. If a console script is missing

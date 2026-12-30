@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>InfinityDB — live memory demo</title>
+<style>
+  :root { --bg:#0b1020; --panel:#131a2e; --line:#223055; --accent:#60a5fa; --green:#34d399; --text:#e6ecff; --muted:#9aa6c7; --mono:'JetBrains Mono',ui-monospace,monospace; --font:system-ui,sans-serif; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:var(--font);padding:24px;max-width:980px;margin:0 auto}
+  h1{font-size:28px;margin-bottom:6px}
+  .sub{color:var(--muted);margin-bottom:20px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:760px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px}
+  textarea,input{width:100%;background:#0a0f1e;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px;font-family:var(--font);font-size:14px}
+  button{background:var(--accent);color:#0b1020;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:14px}
+  button.secondary{background:transparent;color:var(--text);border:1px solid var(--line)}
+  .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .mem{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px;font-size:13.5px}
+  .mem .fact{font-weight:600}
+  .mem .proof{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:4px;word-break:break-all}
+  .hit{border-color:var(--green)}
+  .tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(52,211,153,.12);color:var(--green);border:1px solid rgba(52,211,153,.3);margin-left:6px}
+  .quick{font-family:var(--mono);font-size:12.5px;background:#0a0f1e;border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre;overflow:auto;margin-top:8px}
+  .note{color:var(--muted);font-size:13px;margin-top:10px}
+</style>
+</head>
+<body>
+<h1>InfinityDB — live memory demo</h1>
+<p class="sub">A small in-browser memory: add facts, recall by question, and see a SHA-256 proof for each fact. The real engine is Python/SQLite and runs offline.</p>
+
+<div class="grid">
+  <div class="card">
+    <h2>Add memory</h2>
+    <textarea id="addText" rows="3" placeholder="e.g. Caroline works at a veterinary clinic in Bristol."></textarea>
+    <div class="row"><button id="addBtn">Store</button><button class="secondary" id="seedBtn">Seed sample</button></div>
+    <p class="note">Facts are stored with a proof hash over the source text. Nothing leaves this page.</p>
+  </div>
+  <div class="card">
+    <h2>Recall</h2>
+    <input id="q" placeholder="e.g. where does Caroline work?">
+    <div class="row"><button id="recallBtn">Recall</button></div>
+    <div id="results"></div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h2>Run the real engine</h2>
+  <div class="quick">pip install infinitydb-ai
+infinitydb doctor
+infinitydb install --target all   # MCP memory for Cursor / Claude Code / Claude Desktop</div>
+  <p class="note">Zero runtime dependencies. Apache-2.0. <a href="https://github.com/infinitydb-ai/infinitydb" style="color:var(--accent)">Source</a> · <a href="https://pypi.org/project/infinitydb-ai/" style="color:var(--accent)">PyPI</a></p>
+</div>
+
+<script>
+const mem = [];
+let counter = 0;
+
+async function sha256(text){ const buf = new TextEncoder().encode(text); const h = await crypto.subtle.digest('SHA-256', buf); return Array.from(new Uint8Array(h)).map(b=>b.toString(16).padStart(2,'0')).join(''); }
+
+function tokenize(s){ return (s.toLowerCase().match(/[a-z0-9]+/g)||[]); }
+
+function score(qTokens, fact){
+  const f = tokenize(fact);
+  const set = new Set(f);
+  let hit = 0;
+  for(const t of qTokens){ if(set.has(t)) hit++; }
+  return hit / Math.max(1, qTokens.length);
+}
+
+async function addFact(text){
+  const src = text.trim();
+  if(!src) return;
+  const hash = await sha256(src);
+  mem.push({id:'atom-'+(++counter), fact:src, hash, ts:Date.now()});
+  renderList();
+}
+
+function renderList(){
+  const el = document.getElementById('results');
+  // keep results area for recall; show count in add card instead
+}
+
+document.getElementById('addBtn').onclick = async ()=>{
+  const t = document.getElementById('addText').value;
+  await addFact(t);
+  document.getElementById('addText').value='';
+};
+
+document.getElementById('seedBtn').onclick = async ()=>{
+  const seeds = [
+    "Caroline works at a veterinary clinic in Bristol.",
+    "Melanie painted a sunrise in 2022.",
+    "Caroline went to the LGBTQ support group on 7 May 2023.",
+    "Melanie prefers running over cycling."
+  ];
+  for(const s of seeds) await addFact(s);
+};
+
+document.getElementById('recallBtn').onclick = async ()=>{
+  const q = document.getElementById('q').value.trim();
+  const qt = tokenize(q);
+  const ranked = mem.map(m=>({m, s:score(qt,m.fact)})).sort((a,b)=>b.s-a.s);
+  const top = ranked.filter(r=>r.s>0).slice(0,5);
+  const box = document.getElementById('results');
+  if(top.length===0){ box.innerHTML='<p class="note">No matching memory.</p>'; return; }
+  box.innerHTML = top.map(r=>`<div class="mem hit"><div class="fact">${r.m.fact} <span class="tag">score ${r.s.toFixed(2)}</span></div><div class="proof">sha256: ${r.m.hash}</div></div>`).join('');
+};
+</script>
+</body>
+</html>

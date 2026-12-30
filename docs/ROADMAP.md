@@ -38,9 +38,6 @@ SDKs, local dashboard, benchmark suite.
 
 - **PostgreSQL + pgvector adapter hardening** for very large stores beyond the
   measured 100k-atom run.
-- **Read-time graph expansion** for multi-hop questions. This is unproven: the
-  committed multi-hop result currently has plain retrieval beating the mechanism,
-  and it is published as such in [DILIGENCE.md](DILIGENCE.md).
 - **Published framework distributions** — `langchain-infinitydb` and a
   LlamaIndex package, so the adapters in `examples/` stop requiring a clone.
   See [INTEGRATIONS.md](INTEGRATIONS.md).
@@ -69,6 +66,15 @@ says why. Point `--base-url` at any OpenAI-compatible endpoint (Groq, Ollama, vL
   describes the interest, not a shipped product.
 - A "world's best" ranking claim. Every published comparison is scoped to the
   systems that could be run offline on one host.
+- Read-time graph expansion for multi-hop questions. Closed on 2026-12-17:
+  every bridge selector tested (Null, All, Predicate, Broad, Subject) lost to
+  plain retrieval at equal context slots — best arm 0.5167 vs 0.5714 on the 281
+  multi-hop questions where bridges fire (benchmarks/arena/bridge_probe.py,
+  subject selector, witnesses appended; Phase 2g). The typed graph still ships as
+  an explicit query surface (`relations`, `entity_graph`), and
+  `recall_with_bridges` stays opt-in for inspection. It is not a default and is
+  not recommended for recall quality. Single-hop (0.92) and assembly-depth
+  chunking (0.5952 multi-hop at top_k=10) remain the shipped path.
 
 ## Cloud (waitlist)
 

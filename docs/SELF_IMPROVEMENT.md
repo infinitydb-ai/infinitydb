@@ -109,7 +109,9 @@ current ranking.
 
 **Decision:** `learned_boost` stays opt-in and is not used anywhere in the
 default path or in any published number. Phase 2 (the learned bridge selector)
-remains the only change with a plausible path past the multi-hop 0.4939 number.
+was the remaining candidate, but it closed in Phase 2g: the equal-slot baseline
+wins (0.5714 vs 0.5167), so no bridge variant is shippable as a retrieval
+improvement.
 
 **What would be tried next, if anyone continues this:** replace the pointwise
 prior with a learned pairwise ranker over features that already exist (BM25
@@ -308,9 +310,9 @@ cheap signals available without a model — person matching and predicate aspect
 now have measured upper bounds. A learned selector must beat both, not just fire
 more often.
 
-Still open, and untested here: expanding aspect vocabulary ("research",
-"career", "activities") rather than expanding subject matching, which would keep
-aspect precision while raising coverage. That is the cheapest next experiment.
+Tested in Phase 2d (BroadPredicateBridge): coverage rose 22 → 49 of 281 and the
+per-question effect fell to +0.0347, extrapolating to ≈0.529 — still short of the
+0.55 gate. Closed with the rest of the bridge programme in Phase 2g.
 
 ### Phase 2d — wider aspect vocabulary, measured 2026-11-13 — **best arm so far, gate still missed**
 

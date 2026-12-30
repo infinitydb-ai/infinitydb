@@ -17,35 +17,53 @@ download, no network service, no GPU.
 A memory engine for long conversations and agent sessions, in one SQLite file:
 hierarchical storage (atoms → turn windows → facts), timescoped recall with
 supersession, typed relation edges, a contradiction audit, persona summaries, and
-a 10-tool MCP server. Retrieval is lexical by default and dependency-free; semantic
+an 18-tool MCP server. Retrieval is lexical by default and dependency-free; semantic
 fusion is opt-in with any local embedding model.
 
 The differentiator is not "we have vectors". It is that the default configuration
-is **10 ms p50 and 7.5 s ingest for 10 conversations with zero external calls**, and
+is **13.1 ms p50 and 11.9 s ingest for 10 conversations with zero external calls**, and
 that its retrieval quality is measured against the systems people actually deploy.
 
 ## 2. Measured results (LoCoMo, 10 conversations, 1,986 questions)
 
-Same harness, same scoring script, same top-k for every system. Higher is better.
+Canonical run for the shipped default: `benchmarks/arena/results/scores/summary.json`
+(2026-11-18, commit `2572d08`), same harness, same scoring script, same top-k.
+Higher is better.
 
 | system | evidence recall@10 | answer-in-context | ctx tokens | ingest | p50 |
 |---|---|---|---|---|---|
-| **InfinityDB** (default) | **0.7795** | **0.5454** | 711 | **7.55 s** | **10.66 ms** |
+| **InfinityDB** (default, 2026-11-18) | **0.8480** | **0.5935** | 1426 | **11.9 s** | **13.1 ms** |
+
+Category breakdown for that row: multi-hop 0.6263, single-hop 0.9516, temporal
+0.8621, open-domain 0.5248, adversarial 0.9585.
+
+**Earlier run (2026-11-10), comparators present.** Its default was the pre-depth
+configuration (depth 240, 8-turn windows: 0.7795). The comparator rows below
+were not rerun after the 2026-11-18 default change, so quote them as the
+2026-11-10 comparison, not as a live gap against 0.8480.
+
+| system | evidence recall@10 | answer-in-context | ctx tokens | ingest | p50 |
+|---|---|---|---|---|---|
+| **InfinityDB** (then-default) | **0.7795** | **0.5454** | 711 | **7.55 s** | **10.66 ms** |
 | **InfinityDB**, dense fusion (local MiniLM, RRF 0.3) | **0.7867** | **0.5487** | **652** | 8.02 s | 29.04 ms |
 | mem0 (`mem0ai==2.2.1`, no reader LLM) | 0.6777 | 0.3864 | 321 | 544.29 s | 152.05 ms |
 | free BM25 + bge-large hybrid (RRF k=60) | 0.6757 | 0.3890 | 314 | 582.17 s | 151.87 ms |
 | TencentDB Agent Memory 1.0.3, keyword/FTS mode | 0.5254 | – | – | – | – |
 | InfinityDB, atoms ablation (no windows) | 0.4978 | 0.3545 | 329 | 7.91 s | 5.05 ms |
 
-Category breakdown for the default row: multi-hop 0.494, single-hop 0.913, temporal 0.798, open-domain 0.354, adversarial 0.915. With dense fusion: 0.498 / 0.918 / 0.812 / 0.369 / 0.926 — every category improves, and context tokens drop 8% (711 → 652).
+Category breakdown for that then-default row: multi-hop 0.494, single-hop 0.913,
+temporal 0.798, open-domain 0.354, adversarial 0.915. With dense fusion:
+0.498 / 0.918 / 0.812 / 0.369 / 0.926 — every category improves, and context
+tokens drop 8% (711 → 652).
 
 Raw per-question JSONL for every row is committed under
 `benchmarks/arena/results/`, and per-system summaries in
 `benchmarks/arena/results/scores/`. `benchmarks/arena/score.py` regenerates the
 table from the JSONL.
 
-LongMemEval (180-question stratified sample): **R@5 0.9333** — a sample, not the
-full 500-question set; treat it as directional.
+LongMemEval: the full 500-question run is in the README and
+`benchmarks/README.md`; the separate 180-question arena probe reports session-level
+**R@5 0.9333** and is directional only.
 
 ## 3. What is *not* claimed
 
@@ -68,21 +86,34 @@ full 500-question set; treat it as directional.
 
 ## 4. Engineering facts a reviewer can check
 
-- 92 unit tests. `pytest -q tests` in this checkout.
+- The pytest suite: 444 tests collected in this checkout (410 passed, 34 skipped
+  where optional extras such as `cryptography`, `psycopg` and `sqlite-vec` are absent).
+  Run `pytest -q tests`.
 - Zero runtime dependencies for the default path (stdlib + SQLite only).
 - Derived data (vectors, edges) is rebuildable: `rebuild_edges()`, `index_dense()`.
 - The core ships no model and makes no network call — the embedder is injected.
-- `capture.py` + 10 MCP tools are the integration surface; the arena adapter and the
+- `capture.py` + 18 MCP tools are the integration surface; the arena adapter and the
   MCP server use the same `recall()` entry point, so benchmarks measure shipped code.
 - Apache-2.0. Competitor harnesses are pinned to the versions in
   `benchmarks/arena/README.md`; no competitor code is vendored into the package.
 
 ## 5. Known gaps, in the order a buyer will hit them
 
-1. **Multi-hop is the weakness** (0.50). Single-hop is solved (0.92); cross-session
-   "who did X then Y" reasoning is not, and it is where graphs win.
+1. **Multi-hop is closed as a decision, not an open gap** (0.6263 on the current
+   default; 0.494 on the 2026-11-10 baseline). Single-hop is solved (0.9516). Read-time graph expansion was built and measured: every bridge
+   selector tested (Null, All, Predicate, Broad, Subject) lost to plain retrieval
+   at equal context slots — best arm 0.5167 vs 0.5714 on the 281 multi-hop
+   questions where bridges fire (benchmarks/arena/bridge_probe.py, subject
+   selector, witnesses appended; Phase 2g). The typed graph ships as an explicit
+   query surface (`relations`, `entity_graph`); `recall_with_bridges` stays
+   opt-in for inspection and is not recommended for recall quality. Zep/Graphiti
+   and TencentDB's LLM pipelines are the systems most likely to beat us here, and
+   neither ran in this environment (no LLM or graph database available).
 2. **Answer-in-context, not answer accuracy.** With no reader LLM, F1 is 0.0 for
    every system in the table — the metric is whether the gold evidence is in context.
+   A reader path now ships in `infinitydb.reader` (OpenAI-compatible, stdlib only)
+   so a deployment with a model can measure `qa_f1` and `gold_in_answer`; no
+   such number is published yet because none was measured here.
 3. **Single-dataset provenance.** LoCoMo is a public research dataset; there is no
    proprietary traffic behind these numbers.
 4. **No hosted product.** It is a library plus MCP server; there is no multi-tenant
@@ -104,8 +135,9 @@ against the project — the scripts are the source of truth, not this document.
 ## 7. Offline reader sample (small n — a capability check, not a ranking)
 
 The retrieval rows above need no LLM, but a buyer's real question is "does it
-answer?". With no paid API we ran one fixed local reader (`llama3.2:3b`, CPU,
-via Ollama) over each system's own retrieved context on conv-26. Verbatim:
+answer?". The one committed reader artifact is
+`benchmarks/arena/results/scores-reader-sample/`: model `qwen2.5:1.5b` (CPU via
+Ollama), conv-26, 15 sampled questions, InfinityDB default settings. Verbatim:
 
 ```
 Q: When did Caroline go to the LGBTQ support group?
@@ -114,32 +146,20 @@ Q: When did Caroline go to the LGBTQ support group?
 Q: When did Melanie paint a sunrise?
   gold   : 2022
   infinitydb      : 'Last year.'   F1=0.00
-Q: When did Caroline go to the LGBTQ support group?
-  gold   : 7 May 2023
-  infinitydb-dense: '08 May 2023'   F1=0.67
-Q: When did Melanie paint a sunrise?
-  gold   : 2022
-  infinitydb-dense: 'Last year.'   F1=0.00
-Q: When did Caroline go to the LGBTQ support group?
-  gold   : 7 May 2023
-  mem0            : '2023-05-08'   F1=0.33
-Q: When did Melanie paint a sunrise?
-  gold   : 2022
-  mem0            : '[2023-05-08]'   F1=0.00
 ```
 
 | system | questions answered | F1 | gold string in answer |
 |---|---|---|---|
-| infinitydb | 14 | 0.433 | 0.286 |
-| infinitydb-dense | 14 | 0.437 | 0.214 |
-| mem0 | 18 | 0.381 | 0.111 |
+| infinitydb | 15 | 0.3899 | 0.2667 |
+
+Retrieval for the same sample: answer-in-context 0.4, evidence recall@10 0.7333,
+median context 739 tokens, p50 10.12 ms, reader model `qwen2.5:1.5b`.
 
 Three caveats, stated before the numbers are used for anything:
 
-- **n=14-18 on one conversation.** Enough to prove the path works and to expose
-  failure modes, not enough to rank systems. The ordering happens to agree with
-  the 1,986-question retrieval table; that agreement is a coincidence of a small
-  sample, not corroboration, so quote the retrieval table instead.
+- **n=15 on one conversation.** Enough to prove the path works and to expose
+  failure modes, not enough to rank systems. It does not corroborate the
+  1,986-question retrieval table; quote the retrieval table instead.
 - The reader, not retrieval, sets this score. "08 May 2023" against a gold of
   "7 May 2023" scores 0.67 on token F1 despite being the same date: F1 on
   short factual answers punishes formatting, which is why the retrieval table is
@@ -150,6 +170,7 @@ Three caveats, stated before the numbers are used for anything:
   benchmark trick.
 
 The capability is the point: retrieval, prompting, generation and scoring all run
-offline with zero credentials at ~7 s per answer on 8 CPU cores. The full 1,986
-questions would take ~4 hours here, so every reader number in this repo carries
-its n.
+offline with zero credentials. The full 1,986 questions would take hours on CPU,
+so every reader number in this repo carries its n. An earlier draft quoted a
+`llama3.2:3b` run with 14/14/18 questions per system; no raw artifact for that
+run is committed, so it is not quoted here.

@@ -24,6 +24,7 @@ infinitydb-mcp = "infinitydb.mcp_server:main"
 # server without arguments. The MCP Registry runs a PyPI package that way.
 infinitydb-ai = "infinitydb.mcp_server:main"
 infinitydb-demo = "infinitydb.demo:main"
+infinitydb-replay = "infinitydb.replay:main"
 infinitydb-audit = "infinitydb.audit:main"
 infinitydb-migrate = "infinitydb.migrate:main"
 infinitydb-evidence = "infinitydb.evidence:main"

@@ -521,6 +521,12 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_cmd = sub.add_parser("doctor", help="end-to-end self-check")
     doctor_cmd.add_argument("--db", default=None)
 
+    replay_cmd = sub.add_parser(
+        "replay", help="watch memory change, resolve a conflict and replay history"
+    )
+    replay_cmd.add_argument("--json", action="store_true", help="print the report as JSON")
+    replay_cmd.add_argument("--out", default=None, help="write the report JSON to this path")
+
     check_cmd = sub.add_parser(
         "check", help="report a file's format version and tenant, read-only"
     )
@@ -597,6 +603,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report["proof_chain_ok"] else 1
     if args.command == "doctor":
         return doctor(args.db)
+    if args.command == "replay":
+        from infinitydb.replay import main as replay_main
+
+        replay_argv = (["--json"] if args.json else []) + (
+            ["--out", args.out] if args.out else []
+        )
+        return replay_main(replay_argv)
     if args.command == "check":
         return check_file(args.path)
     if args.command == "merge":

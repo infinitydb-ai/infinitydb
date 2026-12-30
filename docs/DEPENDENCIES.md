@@ -14,17 +14,18 @@ needs a third-party package is an extra you must ask for, below.
 
 ## Optional extras
 
-None of these are installed unless requested. Licences are read from
-the installed distribution's metadata where it is present in this
-environment, and are marked otherwise rather than guessed.
+None of these are installed unless requested. Each extra is the upstream
+package under its own licence; nothing here is vendored or relicensed.
+The table is fixed text so the check gives the same result in every
+environment, whether or not an extra happens to be installed.
 
-| Extra | Declared packages | Licences |
-|---|---|---|
-| `crypto` | `cryptography>=42.0.0` | Apache-2.0 OR BSD-3-Clause |
-| `dev` | `pytest>=8.0`, `ruff>=0.6`, `langgraph-checkpoint>=2.0`, `cryptography>=42.0.0` | Apache-2.0 OR BSD-3-Clause; MIT |
-| `langgraph` | `langgraph-checkpoint>=2.0` | MIT |
-| `onnx` | `fastembed>=0.6`, `onnx>=1.16` | not installed here |
-| `postgres` | `psycopg[binary,pool]>=3.1` | not installed here |
+| Extra | Declared packages |
+|---|---|
+| `crypto` | `cryptography>=42.0.0` |
+| `dev` | `pytest>=8.0`, `ruff>=0.6`, `langgraph-checkpoint>=2.0`, `cryptography>=42.0.0` |
+| `langgraph` | `langgraph-checkpoint>=2.0` |
+| `onnx` | `fastembed>=0.6`, `onnx>=1.16` |
+| `postgres` | `psycopg[binary,pool]>=3.1` |
 
 ## What this does not cover
 

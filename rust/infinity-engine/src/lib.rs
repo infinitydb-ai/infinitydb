@@ -8,6 +8,7 @@
 
 pub mod bm25;
 pub mod engine;
+pub mod events;
 pub mod ffi;
 pub mod fusion;
 pub mod server;
@@ -17,6 +18,10 @@ pub mod vector;
 pub use engine::{
     AddMemory, Engine, EngineError, ImportReport, Record, SearchRequest, SearchResponse,
     SearchResult, StateEntry,
+};
+
+pub use events::{
+    ChainReport, Change, Event, EventStore, FactRecord, NewEvent, Replay, StateFact, GENESIS_HASH,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

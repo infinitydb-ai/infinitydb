@@ -208,6 +208,7 @@ const RECORD_COLUMNS: &str =
 impl Engine {
     pub fn open(path: &str, max_ram_mb: u32) -> Result<Self> {
         let conn = store::open(path, max_ram_mb)?;
+        crate::events::ensure_schema(&conn)?;
         let mut engine = Engine {
             conn,
             path: path.to_string(),
@@ -376,6 +377,20 @@ impl Engine {
         tx.execute(
             "INSERT INTO doc_stats (record_id, doc_len) VALUES (?1, ?2)",
             params![id, doc_len],
+        )?;
+        // The same transaction appends the event, so a committed memory
+        // always has its log row and a rolled-back one has neither.
+        crate::events::append_tx(
+            &tx,
+            &crate::events::NewEvent {
+                ts: created_at,
+                user: tenant.clone(),
+                session: session.clone(),
+                kind: "remember".into(),
+                text: req.content.clone(),
+                predicate: None,
+                value: None,
+            },
         )?;
         tx.commit()?;
 

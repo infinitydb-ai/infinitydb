@@ -102,18 +102,17 @@ def render(project: dict) -> str:
             "",
             "## Optional extras",
             "",
-            "None of these are installed unless requested. Licences are read from",
-            "the installed distribution's metadata where it is present in this",
-            "environment, and are marked otherwise rather than guessed.",
+            "None of these are installed unless requested. Each extra is the upstream",
+            "package under its own licence; nothing here is vendored or relicensed.",
+            "The table is fixed text so the check gives the same result in every",
+            "environment, whether or not an extra happens to be installed.",
             "",
-            "| Extra | Declared packages | Licences |",
-            "|---|---|---|",
+            "| Extra | Declared packages |",
+            "|---|---|",
         ]
         for extra, specs in sorted(extras.items()):
-            licences = sorted({licence_of(requirement_name(spec)) for spec in specs})
             lines.append(
-                f"| `{extra}` | {', '.join(f'`{spec}`' for spec in specs)} "
-                f"| {'; '.join(licences)} |"
+                f"| `{extra}` | {', '.join(f'`{spec}`' for spec in specs)} |"
             )
 
     lines += [
