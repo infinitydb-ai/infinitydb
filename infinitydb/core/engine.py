@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import warnings
 from array import array
@@ -36,6 +37,7 @@ from infinitydb.core.consolidation import stability_days as consolidation_stabil
 from infinitydb import format as format_contract
 from infinitydb.core.layout import build_context, order_by_zone
 from infinitydb.core.policy import chain_hash, parse_rules, plan_digest, policy_digest
+from infinitydb.erasure import ErasureLedger
 from infinitydb.hlc import HybridClock
 from infinitydb.storage.engine import open_engine_store
 
@@ -471,6 +473,12 @@ class InfinityDB:
             format_contract.guard(self.conn, path=str(self.db_path))
 
         self._init_schema()
+
+        # Replay durable revocations before serving reads. A restore of an
+        # older database file cannot bring a deleted user back, because the
+        # write-ahead ledger lives beside the file and is not part of it.
+        if self._store.backend_name == "sqlite" and not self._is_memory:
+            self._reconcile_erasures()
 
         # Record the format this build writes, once, without touching an existing
         # stamp: a reopen must not move the file's creation time.
@@ -4439,9 +4447,91 @@ class InfinityDB:
             lines.append(f'  C{idx}["{c_safe}"] -->|{row["relation"]}| E{idx}["{e_safe}"]')
         return "\n".join(lines)
 
+    def _erasure_ledger_file(self) -> str | None:
+        """Sidecar ledger for a file-backed SQLite store, or ``None``.
+
+        It lives beside the database, not inside it: restoring an older copy of
+        the database file does not remove the revocation.
+        """
+        if self._store.backend_name != "sqlite" or self._is_memory:
+            return None
+        return f"{os.fspath(self.db_path)}.erasures.jsonl"
+
+    def _reconcile_erasures(self) -> int:
+        """Apply every recorded revocation to this store again.
+
+        Called on open, so a restored pre-delete file cannot resurrect a user.
+        Returns the number of deleted rows. The ledger's own rollback limit is
+        the same one ``ErasureLedger`` documents: roll the sidecar back too and
+        only a published anchor catches it.
+        """
+        path = self._erasure_ledger_file()
+        if path is None:
+            return 0
+        removed = 0
+        for tenant_id, user_id in ErasureLedger(path).revoked():
+            if tenant_id != self.tenant_id:
+                continue
+            removed += sum(self._delete_user_rows(user_id).values())
+        return removed
+
     def delete_user(self, user_id: str) -> dict[str, int]:
-        """Atomically erase one tenant without building unbounded SQL parameter lists."""
+        """Atomically erase one user, with a write-ahead revocation for restores."""
+        path = self._erasure_ledger_file()
+        if path is not None:
+            # Durable before the rows are touched. A later restore of an older
+            # database file replays this entry on open.
+            ErasureLedger(path).append(
+                tenant_id=self.tenant_id,
+                user_id=user_id,
+                key_fingerprint=None,
+                reason="delete_user",
+            )
+        return self._delete_user_rows(user_id)
+
+    def _delete_user_rows(self, user_id: str) -> dict[str, int]:
+        """Delete the user's rows and derived state without appending a ledger entry."""
         with self.conn:
+            # Derived and schedule tables keyed by the user, or by the atom/log
+            # rows that are deleted below. Subqueries avoid SQLite's host
+            # parameter limit for large fact histories.
+            self.conn.execute(
+                "DELETE FROM recall_feedback WHERE user_id = ?", (user_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM l1_outcomes WHERE user_id = ?", (user_id,)
+            )
+            self.conn.execute("DELETE FROM l1_clocks WHERE user_id = ?", (user_id,))
+            self.conn.execute(
+                "DELETE FROM l1_write_counts WHERE user_id = ?", (user_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM l1_procedures WHERE user_id = ?", (user_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM l1_entity_edges WHERE user_id = ?", (user_id,)
+            )
+            self.conn.execute(
+                """DELETE FROM l2_vectors
+                   WHERE window_rowid IN (
+                       SELECT rowid FROM l1_turn_windows WHERE user_id = ?
+                   )""",
+                (user_id,),
+            )
+            self.conn.execute(
+                """DELETE FROM l1_consolidation_evidence
+                   WHERE atom_id IN (SELECT id FROM l1_atoms WHERE user_id = ?)
+                      OR source_atom_id IN (SELECT id FROM l1_atoms WHERE user_id = ?)
+                      OR source_log_id IN (SELECT id FROM l0_logs WHERE user_id = ?)""",
+                (user_id, user_id, user_id),
+            )
+            self.conn.execute(
+                """DELETE FROM l1_consolidation
+                   WHERE user_id = ?
+                      OR atom_id IN (SELECT id FROM l1_atoms WHERE user_id = ?)
+                      OR canonical_id IN (SELECT id FROM l1_atoms WHERE user_id = ?)""",
+                (user_id, user_id, user_id),
+            )
             # A subquery keeps proof deletion independent of SQLite's host-parameter
             # limit, even for tenants with very large fact histories.
             self.conn.execute(
@@ -4457,7 +4547,6 @@ class InfinityDB:
             c5 = self.conn.execute(
                 "DELETE FROM l1_turn_windows WHERE user_id = ?", (user_id,)
             ).rowcount
-            self._window_terms.clear()
             c1 = self.conn.execute(
                 "DELETE FROM l1_atoms WHERE user_id = ?", (user_id,)
             ).rowcount
@@ -4473,6 +4562,17 @@ class InfinityDB:
             c4 = self.conn.execute(
                 "DELETE FROM l4_policies WHERE tenant_id = ?", (user_id,)
             ).rowcount
+
+        self._window_terms.clear()
+        self._window_stats_cache.clear()
+        self._window_df_cache.clear()
+        self._atom_stats_cache = None
+        self._atom_df_cache.clear()
+        self._semantic_cache = None
+        self._confidence_corpus_cache = None
+        if self._store.backend_name == "sqlite" and not self._is_memory:
+            # Drop WAL frames that still hold pre-delete page images.
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
         return {
             "l0_logs_deleted": c0,

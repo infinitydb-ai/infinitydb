@@ -36,8 +36,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_user_ts ON events(user, ts, seq);
 "#;
 
-/// An event to append. `kind` is `remember` (raw text) or `assert`
-/// (a typed fact `user.predicate = value`).
+/// An event to append. `kind` is `remember` (the event log stores a SHA-256
+/// hash of its text) or `assert` (a typed fact `user.predicate = value`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NewEvent {
     pub ts: f64,
@@ -197,6 +197,13 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<()> {
 /// so the event and its surrounding write become visible together or not at all.
 pub(crate) fn append_tx(tx: &Transaction<'_>, input: &NewEvent) -> Result<Event> {
     validate(input)?;
+    // The event log must stay usable after an erasure. For `remember` events it
+    // stores a content hash, not the plaintext. The plaintext lives only in the
+    // memory table, which `delete_memory` removes.
+    let mut stored = input.clone();
+    if stored.kind == "remember" {
+        stored.text = format!("sha256:{}", sha256_hex(stored.text.as_bytes()));
+    }
     let prev_hash: String = tx
         .query_row(
             "SELECT hash FROM events ORDER BY seq DESC LIMIT 1",
@@ -205,18 +212,18 @@ pub(crate) fn append_tx(tx: &Transaction<'_>, input: &NewEvent) -> Result<Event>
         )
         .optional()?
         .unwrap_or_else(|| GENESIS_HASH.to_string());
-    let hash = hash_event(&prev_hash, input)?;
+    let hash = hash_event(&prev_hash, &stored)?;
     tx.execute(
         "INSERT INTO events (ts, user, session, kind, text, predicate, value, prev_hash, hash)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
-            input.ts,
-            input.user,
-            input.session,
-            input.kind,
-            input.text,
-            input.predicate,
-            input.value,
+            stored.ts,
+            stored.user,
+            stored.session,
+            stored.kind,
+            stored.text,
+            stored.predicate,
+            stored.value,
             prev_hash,
             hash
         ],
@@ -224,13 +231,13 @@ pub(crate) fn append_tx(tx: &Transaction<'_>, input: &NewEvent) -> Result<Event>
     let seq = tx.last_insert_rowid();
     Ok(Event {
         seq,
-        ts: input.ts,
-        user: input.user.clone(),
-        session: input.session.clone(),
-        kind: input.kind.clone(),
-        text: input.text.clone(),
-        predicate: input.predicate.clone(),
-        value: input.value.clone(),
+        ts: stored.ts,
+        user: stored.user.clone(),
+        session: stored.session.clone(),
+        kind: stored.kind.clone(),
+        text: stored.text.clone(),
+        predicate: stored.predicate.clone(),
+        value: stored.value.clone(),
         prev_hash,
         hash,
     })

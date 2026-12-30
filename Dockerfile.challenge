@@ -1,0 +1,22 @@
+FROM python:3.11-slim
+
+LABEL org.opencontainers.image.title="InfinityDB Deletion Challenge" \
+      org.opencontainers.image.description="Forget me, then try to get it back: public erasure challenge" \
+      org.opencontainers.image.url="https://github.com/infinitydb-ai/infinitydb" \
+      org.opencontainers.image.source="https://github.com/infinitydb-ai/infinitydb" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+WORKDIR /app
+
+COPY README.md ./README.md
+COPY pyproject.toml ./
+COPY infinitydb/ ./infinitydb/
+
+# Only the challenge page needs the crypto extra. The core package stays at
+# zero runtime dependencies.
+RUN pip install --no-cache-dir ".[crypto]"
+
+ENV PORT=8080
+EXPOSE 8080
+
+CMD ["python", "-m", "infinitydb.challenge_server", "--host", "0.0.0.0", "--port", "8080"]

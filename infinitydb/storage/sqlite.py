@@ -945,6 +945,9 @@ class SqliteStorage(StorageBackend):
                     f"DELETE FROM {self._feedback} WHERE tenant_id = ? AND user_id = ?",
                     (tenant_id, user_id),
                 ).rowcount
+            if self.db_path != ":memory:":
+                # Drop WAL frames that still hold pre-delete page images.
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return {
             "turns": turns,
             "atoms": atoms,

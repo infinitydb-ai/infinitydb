@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use infinity_engine::events::{EventStore, NewEvent};
 use infinity_engine::{AddMemory, Engine};
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::process::Command;
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -296,7 +297,13 @@ fn engine_writes_append_events_in_the_same_transaction() {
     let events = store.events().unwrap();
     assert_eq!(events[0].user, "tenant-a");
     assert_eq!(events[0].kind, "remember");
-    assert_eq!(events[0].text, "I live in Berlin.");
+    assert!(events[0].text.starts_with("sha256:"));
+    assert!(!events[0].text.contains("Berlin"));
+    let digest = Sha256::digest(b"I live in Berlin.")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(events[0].text, format!("sha256:{digest}"));
     assert_eq!(events[0].ts, 1000.0);
     assert_eq!(events[1].session.as_deref(), Some("s2"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -456,5 +463,38 @@ fn as_of_fails_closed_on_a_broken_chain_and_head_check_catches_truncation() {
     let store = EventStore::open(path.to_str().unwrap()).unwrap();
     assert!(!store.verify().unwrap().valid);
     assert!(store.as_of(300.0).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deleting_memory_leaves_no_plaintext_in_the_event_log() {
+    let dir = temp_dir("delete");
+    let path = dir.join("delete.sqlite");
+    let path_s = path.to_str().unwrap();
+    let secret = "ZEBRA4471QUARTZ";
+    let mut engine = Engine::open(path_s, 64).unwrap();
+    let record = engine
+        .add_memory(AddMemory {
+            tenant: Some("tenant-a".into()),
+            session: Some("s1".into()),
+            content: format!("My card ends in {secret}."),
+            created_at: Some(1000.0),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(engine
+        .delete_memory(&record.id.to_string(), Some("tenant-a"))
+        .unwrap());
+    drop(engine);
+
+    // The row is gone from the memory table, but the remember event keeps the
+    // full text, so anyone with the database file can still read the fact.
+    let store = EventStore::open(path_s).unwrap();
+    let events = store.events().unwrap();
+    assert!(
+        !events.iter().any(|event| event.text.contains(secret)),
+        "deleted fact is still readable in the event log: {:?}",
+        events.iter().map(|e| e.text.clone()).collect::<Vec<_>>()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

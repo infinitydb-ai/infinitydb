@@ -30,8 +30,13 @@ Start here, then follow the one page that matches what you are doing.
 | [Deployment](DEPLOYMENT.md) | Durability, containers, Fly.io, crypto mode, health checks |
 | [Storage](STORAGE.md) | SQLite and PostgreSQL + pgvector, tenancy, RLS |
 | [Audit and erasure](AUDIT.md) | Bundle format, threat model, deletion receipts |
+| [Deletion spec](DELETION-SPEC.md) | The deletion protocol and conformance suite index |
+| [Erasure](ERASURE.md) | Erasure that survives a restore, and the remaining ledger limits |
 | [Receipt spec](RECEIPT-SPEC.md) | The erasure receipt format, normative, pinned by a conformance test |
-| [Conformance](../conformance/README.md) | An independent receipt verifier with no dependency on InfinityDB, and 17 vectors two implementations must agree on |
+| [Conformance](../conformance/README.md) | An independent receipt verifier with no dependency on InfinityDB, 17 vectors, and the adversarial deletion suite |
+| [Paper](PAPER.md) | Verifiable deletion mapped to GDPR and EU AI Act duties, with limits |
+| [Deletion challenge](CHALLENGE.md) | Public attack instructions and the results table (external attackers: 0) |
+| [Warm-intro kit](INTROS.md) | Draft intro emails for lab, platform and M&A contacts (not sent) |
 | [Dependencies](DEPENDENCIES.md) | Zero runtime dependencies in the default install, and the licence of every optional extra |
 | [Attestation pack](ATTESTATION.md) | The one-event deliverable you hand an auditor, and what it refuses to claim |
 | [Retention](RETENTION.md) | Forgetting as an approved plan: plan hash, hash-chained journal, and what it does not protect |

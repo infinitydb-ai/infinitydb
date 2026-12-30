@@ -574,7 +574,13 @@ class SovereignVault:
         Masked results (``"[shredded]"``) rank last and are counted, so a reader
         can tell "nothing was ever stored" from "the key was destroyed". Nothing
         raises when a key is missing.
+
+        With a ledger configured, recorded revocations are re-applied before
+        this read. A restored old keyring therefore cannot decrypt a revoked
+        entity even when the caller did not call :meth:`reconcile_erasures`.
         """
+        if self.ledger_path is not None:
+            self.reconcile_erasures()
         wanted = _tokens(str(query))
         results = []
         masked = 0

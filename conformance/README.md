@@ -9,6 +9,7 @@ receipt is what it says it is?"*
 conformance/
   verify.py        independent verifier — stdlib only, does not import infinitydb
   make_vectors.py  generates the vectors below, and fails if they drifted
+  run.sh           drift check + receipt and adversarial deletion tests
   vectors/         17 receipts, each one a way a receipt can be wrong
 ```
 
@@ -70,6 +71,30 @@ CI runs the drift check, then both verifiers over every vector. If
 `infinitydb.erasure.verify_receipt` and `conformance/verify.py` disagree, the
 build fails: the spec is either ambiguous or one of them has a bug, and both are
 release blockers.
+
+## Adversarial deletion suite
+
+The receipt vectors prove the format. The adversarial suite proves the erasure
+paths themselves: it writes a canary token, erases the user, and tries to recover
+the token from API recall, raw SQL tables, FTS indexes, dense vectors,
+consolidation evidence, the closed database file, a WAL copy, a pre-delete
+backup restore, an audit export, the sealed vault, a restored old keyring, and
+the receipt, ledger and keyring files. The Rust event-log check is in
+`rust/infinity-engine/tests/events.rs`.
+
+```bash
+pip install -e ".[crypto,dev]"
+bash conformance/run.sh
+```
+
+`run.sh` runs the vector drift check, both receipt verifiers, and the
+deletion, durability, attestation and challenge tests. Any recovered canary or
+disagreement fails the run. The full protocol is in
+[`docs/DELETION-SPEC.md`](../docs/DELETION-SPEC.md).
+
+What the suite does not prove: it is an internal test run, not an independent
+audit. External attacker results are tracked in
+[`docs/CHALLENGE.md`](../docs/CHALLENGE.md).
 
 ## What this does not prove
 
