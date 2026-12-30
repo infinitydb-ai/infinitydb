@@ -213,6 +213,8 @@ infinitydb-evidence --with-arena     # recompute the benchmark table too
 | [Audit & provenance](docs/AUDIT.md) | Bundle format, threat model, erasure receipts |
 | [Receipt spec](docs/RECEIPT-SPEC.md) | The erasure receipt format, normative, with a conformance suite |
 | [Conformance](conformance/README.md) | Verify a receipt with no dependency on InfinityDB: one file, 17 vectors |
+| [Deletion spec](docs/DELETION-SPEC.md) | Verifiable deletion protocol: ledger, reconciliation, receipt, conformance |
+| [Technical paper](docs/PAPER.md) | GDPR and EU AI Act mapping, with stated limits |
 | [Storage](docs/STORAGE.md) | SQLite and PostgreSQL backends, tenancy |
 | [Deployment](docs/DEPLOYMENT.md) | Docker, Fly.io, REST endpoints, crypto mode |
 | [Migration](docs/MIGRATE.md) | mem0 and chat-log import |
