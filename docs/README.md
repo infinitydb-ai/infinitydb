@@ -35,6 +35,8 @@ Start here, then follow the one page that matches what you are doing.
 | [Receipt spec](RECEIPT-SPEC.md) | The erasure receipt format, normative, pinned by a conformance test |
 | [Conformance](../conformance/README.md) | An independent receipt verifier with no dependency on InfinityDB, 17 vectors, and the adversarial deletion suite |
 | [Paper](PAPER.md) | Verifiable deletion mapped to GDPR and EU AI Act duties, with limits |
+| [Patent disclosure](PATENT-DISCLOSURE.md) | Draft invention disclosure for the erasure and provenance mechanisms (not a filed patent) |
+| [Adoption evidence](ADOPTION-EVIDENCE.md) | What proof a large company needs, and how to get it (no endorsements yet) |
 | [Deletion challenge](CHALLENGE.md) | Public attack instructions and the results table (external attackers: 0) |
 | [Warm-intro kit](INTROS.md) | Draft intro emails for lab, platform and M&A contacts (not sent) |
 | [Dependencies](DEPENDENCIES.md) | Zero runtime dependencies in the default install, and the licence of every optional extra |
